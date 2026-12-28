@@ -257,8 +257,12 @@ fn execute_case(case: &CaseEntry, catalog: &Catalog, repo_root: &Path, opts: &Ru
     }
 }
 
+fn should_serialize_case(case: &CaseEntry, profile_mode: ProfileMode) -> bool {
+    profile_mode == ProfileMode::WprCpu || case.lane.is_exclusive()
+}
+
 pub fn run_cases(cases: &[&CaseEntry], catalog: &Catalog, host: &HostProfile, repo_root: &Path, opts: &RunOptions) -> Vec<CaseResult> {
-    let (exclusive, parallel): (Vec<&CaseEntry>, Vec<&CaseEntry>) = cases.iter().copied().partition(|c| c.lane.is_exclusive());
+    let (exclusive, parallel): (Vec<&CaseEntry>, Vec<&CaseEntry>) = cases.iter().copied().partition(|c| should_serialize_case(c, opts.profile_mode));
     let mut results = Vec::with_capacity(cases.len());
     let stop = Arc::new(AtomicBool::new(false));
     if !parallel.is_empty() {
@@ -290,4 +294,25 @@ pub fn run_cases(cases: &[&CaseEntry], catalog: &Catalog, host: &HostProfile, re
         results.push(res);
     }
     results
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::{ExpectSpec, Lane};
+
+    #[test]
+    fn wpr_cpu_serializes_unit_cases() {
+        let mk = |id: &str, lane: Lane| CaseEntry {
+            id: id.into(), target_id: "t".into(), lane, tier: "fast".into(),
+            description: "d".into(), program: "SELF".into(), args: vec![], cwd: ".".into(),
+            timeout_secs: 5, requires_admin: false, requires_live_vm: false,
+            artifact: None, prebuild: None, expect: ExpectSpec::default(), fixture: None,
+        };
+        let u1 = mk("u1", Lane::Unit);
+        let u2 = mk("u2", Lane::Unit);
+        assert!(!should_serialize_case(&u1, ProfileMode::None));
+        assert!(should_serialize_case(&u1, ProfileMode::WprCpu));
+        assert!(should_serialize_case(&u2, ProfileMode::WprCpu));
+    }
 }

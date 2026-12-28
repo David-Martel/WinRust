@@ -88,8 +88,8 @@ Opt-in profiler modes (`--profile <mode>`, artifacts saved under `--profile-dir`
 | `timings` | `cargo build --locked --timings --target-dir <dir>/target-scratch` | Copies `cargo-timing.html` to run dir, records `artifact_size_bytes` and `pruned_target_dir`, deletes `target-scratch` unless `--profile-keep-target` |
 | `llvm-cov` | `cargo llvm-cov --locked --json --summary-only` | Line, region, and function coverage percentages |
 | `hyperfine` | `hyperfine --shell=none --warmup <W> --runs <N> --export-json` | Mean, stddev, median, min, max, user, system ms and JSON artifact path |
-| `flamegraph` | `cargo flamegraph --locked --output <run_dir>/<case>.svg` | SVG flamegraph path & size for prebuilt `bin`/`test` or `SELF` targets with exact `cwd` and `-- <argv>` (`UNSUPPORTED` otherwise or when missing/ETW-blocked) |
-| `wpr-cpu` | `wpr -start CPU` / `-stop <run_dir>/<case>.etl` | Opt-in ETW CPU trace requiring start, target, stop, and non-empty ETL (`UNSUPPORTED` when unelevated; cancels and surfaces cleanup errors on failure) |
+| `flamegraph` | `cargo flamegraph --output <run_dir>/<case>.svg` | SVG flamegraph path & size for `SELF` or prebuilt `target_kind: "test"` targets with exact `cwd` and `-- <argv>` (`UNSUPPORTED` for prebuilt `bin` unit-test harnesses, raw commands, or missing/ETW-blocked tools) |
+| `wpr-cpu` | `wpr -start CPU` / `-stop <run_dir>/<case>.etl` | Opt-in serialized ETW CPU trace with unique instance name requiring start, target exit/expectations, stop, and non-empty ETL (`UNSUPPORTED` when unelevated; cancels and surfaces cleanup errors on failure) |
 
 Every profiler invocation writes into a unique per-run subdirectory (`<profile_dir>/<case>-run-<ts>-<pid>-<seq>`). Prior traces, `.syms.json` sidecars, and timing reports are never deleted; cross-run pruning is intentionally disabled pending explicit ownership markers.
 

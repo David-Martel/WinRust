@@ -4,7 +4,13 @@ use super::{
     types::{ProfileMode, ProfileOptions, ProfileReport},
 };
 use crate::{catalog::CaseEntry, resources::find_tool_in_path, telemetry};
-use std::{fs, path::{Path, PathBuf}};
+use std::{fs, path::{Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}};
+
+static WPR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub(super) fn next_wpr_instance() -> String {
+    format!("winrust_bench_{}_{}", std::process::id(), WPR_SEQ.fetch_add(1, Ordering::Relaxed))
+}
 
 /// Lossless POSIX/shell-words single-quote escaping (preserves backslashes, apostrophes, quotes, spaces).
 pub(super) fn quote_shell_words_arg(arg: &str) -> String {
@@ -78,7 +84,7 @@ pub(super) fn run_hyperfine(
 pub(super) fn build_flamegraph_args(
     case: &CaseEntry, effective_args: &[String], svg: &Path, repo_root: &Path,
 ) -> Result<(Vec<String>, PathBuf), String> {
-    let mut args = vec!["flamegraph".into(), "--locked".into(), "--output".into(), svg.to_string_lossy().into_owned()];
+    let mut args = vec!["flamegraph".into(), "--output".into(), svg.to_string_lossy().into_owned()];
     if let Some(spec) = case.prebuild.as_ref() {
         if spec.target_kind != "test" {
             return Err(format!(
@@ -101,7 +107,7 @@ pub(super) fn build_flamegraph_args(
         args.push(repo_root.join("Cargo.toml").to_string_lossy().into_owned());
         args.extend(["-p".into(), "winrust-bench".into(), "--bin".into(), "winrust-bench".into()]);
     } else {
-        return Err(format!("flamegraph requires prebuilt bin/test target or SELF case; unsupported for '{}'", case.id));
+        return Err(format!("flamegraph requires SELF or a prebuilt target_kind='test' case; unsupported for '{}'", case.id));
     }
     if !effective_args.is_empty() {
         args.push("--".into());
@@ -229,7 +235,7 @@ pub(super) fn run_wpr_cpu(
         Err(e) => return ProfileReport::unavailable(ProfileMode::WprCpu, true, e),
     };
     let etl = run_dir.join(format!("{}.etl", case.id));
-    let instance = format!("winrust_bench_{}", std::process::id());
+    let instance = next_wpr_instance();
     run_wpr_cpu_with(case, prog, effective_args, &etl, &instance, repo_root, timeout_secs, opts, |p, a, cwd, t| {
         telemetry::run_once_with_limit(p, a, cwd, t, &[], MAX_PROFILE_CAPTURE_BYTES).map_err(|e| e.to_string())
     })
@@ -282,6 +288,7 @@ mod tests {
         let eff = vec!["my_test".into(), "--exact".into(), "--ignored".into()];
         let (args, cwd) = build_flamegraph_args(&c, &eff, svg, root).unwrap();
         assert_eq!(cwd, root.join("sub/dir"));
+        assert!(!args.iter().any(|a| a == "--locked"), "cargo-flamegraph rejects --locked");
         assert!(args.windows(2).any(|w| w == ["--manifest-path", &root.join("plugins/rust-search/Cargo.toml").to_string_lossy()]));
         assert!(args.windows(2).any(|w| w == ["--test", "rs_tests"]));
         assert!(args.ends_with(&["--".into(), "my_test".into(), "--exact".into(), "--ignored".into()]));
@@ -294,6 +301,9 @@ mod tests {
 
     #[test]
     fn wpr_validates_etw_errors_partial_etl_and_cleanup_errors() {
+        let inst1 = next_wpr_instance();
+        let inst2 = next_wpr_instance();
+        assert_ne!(inst1, inst2, "WPR capture instance names must be unique across calls");
         assert!(!is_etw_blocked("network error while starting"));
         assert!(is_etw_blocked("error 0xC5585011 access is denied"));
         let root = Path::new(".");
