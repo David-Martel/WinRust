@@ -138,10 +138,14 @@ fn filtered_all() -> (Vec<usize>, Seg) {
     let cfg = i18n::style::glass_cfg();
     let start_mac = crate::start_mac();
     let recent = if start_mac { cfg.recent as usize } else { 0 };
-// Only the Windows-style Start shows letter sections; the macOS and Windows 7 lists keep the catalog order.
-    // Read before the key: current() is what advances generation() after a settings change.
-    let by_letter = !start_mac && !crate::start_win7() && crate::start_prefs::current().group_by_initial;
-    let mut key = (QUERY_GEN.get(), APPS_GEN.load(Acquire), PINNED_GEN.get(), OPEN_GROUP_GEN.get(), crate::RECENT_GEN.load(Relaxed) << 9 | (recent as u64) << 2 | (start_mac as u64) << 1 | cfg.favorites as u64 | (by_letter as u64) << 63, crate::start_prefs::generation());
+    // start_layout refreshes preferences. A row action must use the same ordering.
+    let by_letter = !start_mac && !crate::start_win7() && QUERY.with_borrow(|q| q.is_empty())
+        && crate::start_prefs::group_by_initial();
+    let mut key = (
+        QUERY_GEN.get(), APPS_GEN.load(Acquire), PINNED_GEN.get(), OPEN_GROUP_GEN.get(),
+        crate::RECENT_GEN.load(Relaxed) << 9 | (recent as u64) << 2 | (start_mac as u64) << 1 | cfg.favorites as u64,
+        crate::start_prefs::generation(), by_letter,
+    );
     if let Some(cached) = FILTER_CACHE.with_borrow(|c| c.as_ref().filter(|(k, ..)| *k == key).map(|(_, v, seg)| (v.clone(), *seg))) {
         return cached;
     }

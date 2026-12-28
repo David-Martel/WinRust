@@ -96,6 +96,19 @@ impl Drop for LoadingGuard {
     }
 }
 
+/// Keep group membership only for folders that get a visible row.
+pub(super) fn add_folders(v: &mut Vec<AppEntry>) {
+    let mut count = std::collections::BTreeMap::<String, u32>::new();
+    v.iter().filter_map(|a| a.group.clone()).for_each(|g| *count.entry(g).or_default() += 1);
+    // A refresh can leave a previously expanded folder with just one shortcut.
+    for app in v.iter_mut() {
+        if app.group.as_ref().is_some_and(|g| count.get(g) == Some(&1)) {
+            app.group = None;
+        }
+    }
+    v.extend(count.into_iter().filter(|c| c.1 > 1).map(|(g, _)| { let id = wide(&format!("{GROUP}{g}")); AppEntry::new(g, id, false) }));
+}
+
 /// Background: collects the Start menu shortcuts and precomputes search keys.
 pub fn load_apps() {
     if APPS_LOADING.swap(true, Acquire) {
@@ -246,9 +259,7 @@ pub fn load_apps() {
     v.sort_unstable_by(|a, b| crate::start_index::compare_names(&a.name, &b.name));
     v.dedup_by(|a, b| a.lower == b.lower);
     // a row for every Start menu folder with several apps in it (#273): "group:<folder>" opens and closes it
-    let mut count = std::collections::BTreeMap::<String, u32>::new();
-    v.iter().filter_map(|a| a.group.clone()).for_each(|g| *count.entry(g).or_default() += 1);
-    v.extend(count.into_iter().filter(|c| c.1 > 1).map(|(g, _)| { let id = wide(&format!("{GROUP}{g}")); AppEntry::new(g, id, false) }));
+    add_folders(&mut v);
     v.sort_unstable_by(|a, b| crate::start_index::compare_names(&a.name, &b.name));
     // Pre-warm every app icon so opening Start and scrolling down shows icons at once: warming only the first
     // screenful left the rows below it iconless until the worker caught up (a screenshot taken right after
@@ -259,7 +270,9 @@ pub fn load_apps() {
     // Only what was not there before: queueing the whole list again made the first Start after a minute reload every icon
     // and repaint itself whole for each of them, in the middle of its own animation.
     let mut apps = APPS.lock().unwrap();
-    let same = apps.len() == v.len() && apps.iter().zip(&v).all(|(a, b)| a.name == b.name && a.path == b.path && a.program == b.program);
+    let same = apps.len() == v.len() && apps.iter().zip(&v).all(|(a, b)| {
+        a.name == b.name && a.path == b.path && a.program == b.program && a.group == b.group
+    });
     let had: HashSet<&[u16]> = apps.iter().map(|a| a.path.as_slice()).collect();
     let warm: Vec<Vec<u16>> = v.iter().filter(|a| !a.is_group && !had.contains(a.path.as_slice())).map(|a| a.path.clone()).collect();
     if !same {
