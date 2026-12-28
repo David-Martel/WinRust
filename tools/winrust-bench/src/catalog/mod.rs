@@ -161,6 +161,66 @@ impl Catalog {
 mod tests {
     use super::*;
 
+    // Protects measurement identity. Detects silent defaults, vacuous output checks
+    // and truncated budgets. Needs no child process. Breadcrumb: catalog/parse.rs.
+    #[test]
+    fn malformed_measurements_fail_before_execution() {
+        use serde_json::json;
+        let valid = json!({
+            "schema": "winrust.catalog.v1",
+            "targets": [{"id":"t","component":"c","windows_target":"w","parity":"partial",
+                         "budgets":{"max_handles":u32::MAX}}],
+            "cases": [{
+                "id":"v","target_id":"t","lane":"bench","tier":"fast","description":"d",
+                "cwd":".","timeout_secs":10,"requires_admin":false,"requires_live_vm":false,
+                "args":[""],"fixture":{"seed":"example"},
+                "prebuild":{"target_kind":"bin","target_name":"rs","profile":"bench"},
+                "expect":{"output_contains":["ok"],"expected_search_hits":{"needle":[2,1]}}
+            }]
+        });
+        let parsed = Catalog::parse(&valid.to_string()).expect("valid boundary");
+        assert_eq!(parsed.targets[0].budgets.max_handles, Some(u32::MAX));
+        let case = &parsed.cases[0];
+        assert_eq!(case.args, [""]);
+        assert_eq!(case.prebuild.as_ref().and_then(|p| p.profile.as_deref()), Some("bench"));
+        assert_eq!(case.expect.expected_search_hits["needle"], (2, 1));
+        let mut duplicate = valid.clone();
+        let mut other = duplicate["cases"][0].clone();
+        other["id"] = "V".into();
+        duplicate["cases"].as_array_mut().unwrap().push(other);
+        assert!(Catalog::parse(&duplicate.to_string()).unwrap_err().contains("duplicate case id"));
+        for (path, bad, field) in [
+            ("/cases/0/id", json!("nested/case"), "id"),
+            ("/cases/0/id", json!("NUL.log"), "id"),
+            ("/cases/0/id", json!("name. "), "id"),
+            ("/cases/0/prebuild/profile", json!(false), "profile"),
+            ("/cases/0/prebuild/manifest_path", json!("  "), "manifest_path"),
+            ("/cases/0/prebuild/package", json!(null), "package"),
+            ("/cases/0/program", json!(123), "program"),
+            ("/cases/0/artifact", json!([]), "artifact"),
+            ("/cases/0/fixture/seed", json!(false), "seed"),
+            ("/cases/0/expect/output_contains", json!(["ok", ""]), "output_contains"),
+            ("/cases/0/expect/output_contains", json!(["  "]), "output_contains"),
+            ("/cases/0/expect/expected_search_hits", json!({"needle":[1]}), "expected_search_hits"),
+            ("/cases/0/expect/expected_search_hits", json!({"needle":["2",1]}), "expected_search_hits"),
+            ("/cases/0/expect/expected_search_hits", json!({"needle":[2,-1]}), "expected_search_hits"),
+            ("/cases/0/expect/exact_tests_passed", json!(-1), "exact_tests_passed"),
+            ("/cases/0/expect/min_tests_passed", json!(false), "min_tests_passed"),
+            ("/cases/0/timeout_secs", json!(0), "timeout_secs"),
+            ("/cases/0/args", json!("--locked"), "args"),
+            ("/targets/0/budgets/max_p50_ms", json!(-1), "max_p50_ms"),
+            ("/targets/0/budgets/max_peak_ws_mib", json!("4"), "max_peak_ws_mib"),
+            ("/targets/0/budgets/max_binary_kib", json!(1.5), "max_binary_kib"),
+            ("/targets/0/budgets/max_handles", json!(4294967296_u64), "max_handles"),
+        ] {
+            let mut input = valid.clone();
+            let (parent, key) = path.rsplit_once('/').unwrap();
+            input.pointer_mut(parent).unwrap()[key] = bad;
+            let err = Catalog::parse(&input.to_string()).expect_err(path);
+            assert!(err.contains(field) && err.contains("[0]"), "{path}: {err}");
+        }
+    }
+
     // Protects the embedded WinRust target and case catalog against schema regressions.
     // Detects broken JSON, duplicate IDs, unknown keys, or missing VM gates.
     // Needs: none. Breadcrumb: tools/winrust-bench/targets.json.

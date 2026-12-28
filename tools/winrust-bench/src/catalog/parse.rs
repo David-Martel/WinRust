@@ -1,4 +1,10 @@
 //! Fail-closed JSON parser for `winrust.catalog.v1`.
+// Protect the boundary even in test builds. Reject unchecked extraction,
+// lossy budgets, indexing and ignored failures during the Clippy gate.
+#![deny(unused_must_use, clippy::let_underscore_must_use, clippy::cast_possible_truncation,
+    clippy::indexing_slicing, clippy::unwrap_used, clippy::expect_used, clippy::panic,
+    clippy::todo, clippy::unimplemented, clippy::unreachable)]
+
 use super::{Budgets, CaseEntry, Catalog, ExpectSpec, FixtureInfo, Lane, Parity, PrebuildSpec, TargetEntry};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -18,6 +24,10 @@ fn check_keys(obj: &Value, allowed: &[&str], ctx: &str) -> Result<(), String> {
 fn req_str(obj: &Value, key: &str, ctx: &str) -> Result<String, String> {
     obj.get(key).and_then(Value::as_str).filter(|s| !s.trim().is_empty()).map(str::to_owned)
         .ok_or_else(|| format!("{ctx}: missing or empty string '{key}'"))
+}
+
+fn opt_str(obj: &Value, key: &str, ctx: &str) -> Result<Option<String>, String> {
+    obj.get(key).map(|_| req_str(obj, key, ctx)).transpose()
 }
 
 fn req_bool(obj: &Value, key: &str, ctx: &str) -> Result<bool, String> {
@@ -51,9 +61,9 @@ fn parse_prebuild(v: &Value, ctx: &str) -> Result<PrebuildSpec, String> {
         return Err(format!("{ctx}: unsupported target_kind '{target_kind}'"));
     }
     Ok(PrebuildSpec {
-        manifest_path: v.get("manifest_path").and_then(Value::as_str).map(str::to_owned),
-        package: v.get("package").and_then(Value::as_str).map(str::to_owned),
-        profile: v.get("profile").and_then(Value::as_str).map(str::to_owned),
+        manifest_path: opt_str(v, "manifest_path", ctx)?,
+        package: opt_str(v, "package", ctx)?,
+        profile: opt_str(v, "profile", ctx)?,
         target_kind,
         target_name: req_str(v, "target_name", ctx)?,
         extra_args: req_str_vec(v, "extra_args", ctx)?,
@@ -62,21 +72,26 @@ fn parse_prebuild(v: &Value, ctx: &str) -> Result<PrebuildSpec, String> {
 
 fn parse_expect(v: &Value, ctx: &str) -> Result<ExpectSpec, String> {
     check_keys(v, &["exact_tests_passed", "min_tests_passed", "output_contains", "expected_search_hits"], ctx)?;
+    let output_contains = req_str_vec(v, "output_contains", ctx)?;
+    if let Some(i) = output_contains.iter().position(|s| s.trim().is_empty()) {
+        return Err(format!("{ctx}: output_contains[{i}] must contain non-whitespace text"));
+    }
     let mut expected_search_hits = BTreeMap::new();
     if let Some(m) = v.get("expected_search_hits") {
         let obj = m.as_object().ok_or_else(|| format!("{ctx}: 'expected_search_hits' must be an object"))?;
         for (term, pair) in obj {
-            let arr = pair.as_array().filter(|a| a.len() == 2)
-                .ok_or_else(|| format!("{ctx}: expected_search_hits['{term}'] must be [plain, excl]"))?;
-            let plain = arr[0].as_u64().ok_or_else(|| format!("{ctx}: expected_search_hits['{term}'][0] must be integer"))?;
-            let excl = arr[1].as_u64().ok_or_else(|| format!("{ctx}: expected_search_hits['{term}'][1] must be integer"))?;
+            let Some([plain, excl]) = pair.as_array().map(Vec::as_slice) else {
+                return Err(format!("{ctx}: expected_search_hits['{term}'] must be [plain, excl]"));
+            };
+            let plain = plain.as_u64().ok_or_else(|| format!("{ctx}: expected_search_hits['{term}'][0] must be integer"))?;
+            let excl = excl.as_u64().ok_or_else(|| format!("{ctx}: expected_search_hits['{term}'][1] must be integer"))?;
             expected_search_hits.insert(term.clone(), (plain, excl));
         }
     }
     Ok(ExpectSpec {
         exact_tests_passed: v.get("exact_tests_passed").map(|x| x.as_u64().ok_or_else(|| format!("{ctx}: 'exact_tests_passed' must be integer"))).transpose()?,
         min_tests_passed: v.get("min_tests_passed").map(|x| x.as_u64().ok_or_else(|| format!("{ctx}: 'min_tests_passed' must be integer"))).transpose()?,
-        output_contains: req_str_vec(v, "output_contains", ctx)?,
+        output_contains,
         expected_search_hits,
     })
 }
@@ -84,7 +99,7 @@ fn parse_expect(v: &Value, ctx: &str) -> Result<ExpectSpec, String> {
 fn parse_fixture(v: &Value, ctx: &str) -> Result<FixtureInfo, String> {
     check_keys(v, &["seed", "count"], ctx)?;
     Ok(FixtureInfo {
-        seed: v.get("seed").and_then(Value::as_str).map(str::to_owned),
+        seed: opt_str(v, "seed", ctx)?,
         count: opt_pos_u64(v, "count", ctx)?,
     })
 }
@@ -112,7 +127,8 @@ pub(super) fn parse_catalog(raw: &str) -> Result<Catalog, String> {
                 Budgets {
                     max_p50_ms: opt_pos_f64(b, "max_p50_ms", &ctx)?,
                     max_peak_ws_mib: opt_pos_f64(b, "max_peak_ws_mib", &ctx)?,
-                    max_handles: opt_pos_u64(b, "max_handles", &ctx)?.map(|n| n.min(u32::MAX as u64) as u32),
+                    max_handles: opt_pos_u64(b, "max_handles", &ctx)?.map(u32::try_from).transpose()
+                        .map_err(|_| format!("{ctx}.budgets: max_handles exceeds {}", u32::MAX))?,
                     max_binary_kib: opt_pos_u64(b, "max_binary_kib", &ctx)?,
                 }
             }
@@ -135,7 +151,10 @@ pub(super) fn parse_catalog(raw: &str) -> Result<Catalog, String> {
         let ctx = format!("cases[{i}]");
         check_keys(item, &["id", "target_id", "lane", "tier", "description", "program", "args", "cwd", "timeout_secs", "requires_admin", "requires_live_vm", "artifact", "prebuild", "expect", "fixture"], &ctx)?;
         let id = req_str(item, "id", &ctx)?;
-        if !case_ids.insert(id.clone()) { return Err(format!("{ctx}: duplicate case id '{id}'")); }
+        if id.trim() != id || !winrust_common::store::safe_project_name(&id) {
+            return Err(format!("{ctx}: id must be a single Windows-safe case name"));
+        }
+        if !case_ids.insert(id.to_ascii_lowercase()) { return Err(format!("{ctx}: duplicate case id '{id}'")); }
         let target_id = req_str(item, "target_id", &ctx)?;
         if !target_ids.contains(&target_id) { return Err(format!("{ctx}: unknown target_id '{target_id}'")); }
         let lane_s = req_str(item, "lane", &ctx)?;
@@ -148,7 +167,7 @@ pub(super) fn parse_catalog(raw: &str) -> Result<Catalog, String> {
         }
         let prebuild = item.get("prebuild").map(|p| parse_prebuild(p, &format!("{ctx}.prebuild"))).transpose()?;
         let program = if prebuild.is_some() {
-            item.get("program").and_then(Value::as_str).unwrap_or("PREBUILT").to_owned()
+            opt_str(item, "program", &ctx)?.unwrap_or_else(|| "PREBUILT".to_owned())
         } else {
             req_str(item, "program", &ctx)?
         };
@@ -164,7 +183,7 @@ pub(super) fn parse_catalog(raw: &str) -> Result<Catalog, String> {
             timeout_secs,
             requires_admin,
             requires_live_vm,
-            artifact: item.get("artifact").and_then(Value::as_str).map(str::to_owned),
+            artifact: opt_str(item, "artifact", &ctx)?,
             prebuild,
             expect: item.get("expect").map(|e| parse_expect(e, &format!("{ctx}.expect"))).transpose()?.unwrap_or_default(),
             fixture: item.get("fixture").map(|f| parse_fixture(f, &format!("{ctx}.fixture"))).transpose()?,
