@@ -5,6 +5,17 @@ It has its own `target\` and `Cargo.lock`. Test with `cargo test` in this folder
 
 Installing it **disables Windows Search** and blocks SearchHost. Do not run `rs --serve`, `rs --install` or `rs-launcher` unless a person asked.
 
+## Search performance on the David-Martel fork
+
+For offsets below 1,000, [candidate selection](src/search/candidates.rs) keeps at most 1,000 tuples per
+[scan chunk](src/index.rs), counts every eligible match and uses the slot ID to break ties.
+[Pagination](src/search.rs) still ranks the global block by path. Deep pages use the full candidate list.
+The two tables each start at most eight workers. Exclusion state still scales with the index.
+
+Use the [in-memory benchmark](../../docs/agents/build-and-test.md) and compare peak process working set as well as
+latency. Run `cargo test --locked --bin rs` here for the [candidate tests](src/search/candidates.rs) and
+[page and exclusion checks](src/main.rs). Include both narrow and broad hit counts in a performance PR.
+
 ## Two programs
 
 - `rs.exe` (`src/main.rs` + `src/{index,links,ntfs,search,install}.rs`): `rs <term>` searches file names. `rs --serve` keeps the index in memory, follows the USN journal and
