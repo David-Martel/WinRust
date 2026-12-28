@@ -377,6 +377,28 @@ mod tests {
         assert_eq!(query(&back, 'C', &["report".into()], &[]).1, 1); // record 7 stays deleted
     }
 
+    // Protects the RSIDX002 wire format and exact arena contents after reuse.
+    // Detects overlapping moves corrupting UTF-8, stray table bytes or accepted
+    // truncation. Needs no drive. Breadcrumb: index/snapshot.rs, Index::read_owned.
+    #[test]
+    fn snapshot_arena_survives_overlapping_move_and_rejects_every_short_prefix() {
+        let mut idx = Index::new();
+        let name = "文件-🚀".repeat(50);
+        idx.insert(3, 1, &name);
+        let bytes = snapshot(&idx);
+        assert!(name.len() > bytes.len() - name.len());
+        for end in 0..bytes.len() {
+            assert!(Index::read_owned(bytes[..end].to_vec()).is_none(), "prefix {end}");
+        }
+        let (back, jid, usn) = Index::read_owned(bytes.clone()).expect("complete snapshot");
+        assert_eq!((jid, usn), (42, 1000));
+        assert_eq!(back.get(3), Some((1, name.as_str())));
+        assert_eq!(back.arena, name.as_bytes());
+        assert_eq!(snapshot(&back), bytes);
+        let empty = Index::read_owned(snapshot(&Index::new())).expect("empty snapshot").0;
+        assert_eq!((empty.len(), empty.arena.len()), (0, 0));
+    }
+
     #[test]
     fn corrupt_snapshots_are_rejected_not_trusted() {
         let good = snapshot(&sample());
@@ -477,8 +499,12 @@ mod tests {
         let (t, b) = (Instant::now(), snapshot(&idx));
         let w = t.elapsed();
         let t = Instant::now();
-        assert!(Index::read_from(&b).is_some());
-        eprintln!("snapshot {} MB: write {w:?}, load+validate {:?}", b.len() >> 20, t.elapsed());
+        let size = b.len();
+        let (loaded, jid, usn) = Index::read_owned(b).expect("validated snapshot");
+        assert_eq!((loaded.len(), jid, usn), (idx.len(), 42, 1000));
+        assert_eq!(loaded.get(1_499_999), Some((5, "Some_File_Name_1499999.dat")));
+        drop(loaded);
+        eprintln!("snapshot {} MB: write {w:?}, load+validate {:?}", size >> 20, t.elapsed());
     }
 
     #[test]

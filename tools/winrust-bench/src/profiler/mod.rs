@@ -102,18 +102,32 @@ fn abs_profile_dir(profile_dir: &Path, repo_root: &Path) -> PathBuf {
     if profile_dir.is_absolute() { profile_dir.to_path_buf() } else { repo_root.join(profile_dir) }
 }
 
+fn unique_run_dir(base: &Path, case_id: &str) -> Result<PathBuf, String> {
+    fs::create_dir_all(base).map_err(|e| format!("create profile dir {}: {e}", base.display()))?;
+    let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let pid = std::process::id();
+    for seq in 0u32..1000 {
+        let cand = base.join(format!("{case_id}-run-{ts}-{pid}-{seq}"));
+        match fs::create_dir(&cand) {
+            Ok(()) => return Ok(cand),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("create unique profile dir {}: {e}", cand.display())),
+        }
+    }
+    Err(format!("could not allocate unique profile dir under {}", base.display()))
+}
+
 fn run_samply(
     case: &CaseEntry, prog: &str, effective_args: &[String], profile_dir: &Path, repo_root: &Path, timeout_secs: u64, require_tools: bool,
 ) -> ProfileReport {
     if !find_tool_in_path("samply") {
         return ProfileReport::unavailable(ProfileMode::Samply, require_tools, "samply not found on PATH".into());
     }
-    let out_dir = abs_profile_dir(profile_dir, repo_root);
-    let _ = fs::create_dir_all(&out_dir);
+    let out_dir = match unique_run_dir(&abs_profile_dir(profile_dir, repo_root), &case.id) {
+        Ok(d) => d,
+        Err(e) => return ProfileReport::unavailable(ProfileMode::Samply, true, e),
+    };
     let out_file = out_dir.join(format!("{}.json.gz", case.id));
-    let _ = fs::remove_file(&out_file);
-    let _ = fs::remove_file(format!("{}.syms.json", out_file.display()));
-    let _ = fs::remove_file(out_file.with_extension("syms.json"));
     let mut args = vec![
         "record".into(), "--save-only".into(), "--cswitch-markers".into(),
         "--unstable-presymbolicate".into(), "--output".into(), out_file.to_string_lossy().into_owned(),
@@ -225,9 +239,11 @@ pub fn run_profile(
             }
         }
         ProfileMode::Timings => {
-            let td = out_dir.join(format!("timings-{}", case.id));
+            let td = match unique_run_dir(&out_dir, &format!("timings-{}", case.id)) {
+                Ok(d) => d,
+                Err(e) => return Some(ProfileReport::unavailable(mode, true, e)),
+            };
             let html = td.join("cargo-timings").join("cargo-timing.html");
-            let _ = fs::remove_file(&html);
             let mut args = vec!["build".into(), "--locked".into(), "--timings".into(), "--target-dir".into(), td.to_string_lossy().into_owned()];
             if let Err(e) = push_cargo_target_args(&mut args, case, repo_root, true, true) {
                 return Some(ProfileReport::unavailable(mode, require_tools, e));
@@ -303,5 +319,21 @@ mod tests {
         push_cargo_target_args(&mut all_t, &mk_case("fc", "cargo", vec!["check", "--locked", "-p", "photoview", "--all-targets"]), Path::new("."), true, true).unwrap();
         assert_eq!(all_t, vec!["-p", "photoview", "--all-targets"]);
         assert!(push_cargo_target_args(&mut Vec::new(), &mk_case("deps", "pwsh", vec!["-File", "x.ps1"]), Path::new("."), true, true).is_err());
+    }
+
+    // Protects prior profiler traces, .syms.json sidecars, and timing reports from overwriting/deletion.
+    // Detects reusing the same directory across consecutive runs.
+    // Needs: temp dir. Breadcrumb: tools/winrust-bench/src/profiler/mod.rs.
+    #[test]
+    fn unique_run_dir_preserves_prior_artifacts_across_runs() {
+        let base = std::env::temp_dir().join(format!("winrust-bench-profdir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let d1 = unique_run_dir(&base, "case").unwrap();
+        let sentinel = d1.join("case.json.gz");
+        fs::write(&sentinel, b"prior-trace").unwrap();
+        let d2 = unique_run_dir(&base, "case").unwrap();
+        assert_ne!(d1, d2);
+        assert_eq!(fs::read(&sentinel).unwrap(), b"prior-trace");
+        let _ = fs::remove_dir_all(&base);
     }
 }

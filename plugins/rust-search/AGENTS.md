@@ -16,6 +16,14 @@ Use the [in-memory benchmark](../../docs/agents/build-and-test.md) and compare p
 latency. Run `cargo test --locked --bin rs` here for the [candidate tests](src/search/candidates.rs) and
 [page and exclusion checks](src/main.rs). Include both narrow and broad hit counts in a performance PR.
 
+The [snapshot reader](src/index/snapshot.rs) takes ownership of the serialized bytes
+on NTFS and ReFS. It checks table lengths, live counts, links and UTF-8 before moving
+the name arena over the decoded tables. Keep the RSIDX002 format and arena-relative
+offsets stable. Run `cargo test --locked --bin rs snapshot` for round trips and malformed
+inputs. From the repository root, measure peak working set including the original
+index with `cargo run --locked -p winrust-bench -- run --case bench-search-snapshot --warmup 2 --iterations 11`.
+This [fixture](src/main.rs) uses synthetic names and needs no running search service.
+
 ## Two programs
 
 - `rs.exe` (`src/main.rs` + `src/{index,links,ntfs,search,install}.rs`): `rs <term>` searches file names. `rs --serve` keeps the index in memory, follows the USN journal and
