@@ -265,6 +265,8 @@ mod tests {
         assert!(is_shortcut_name("Site.URL"));
     }
 
+    // The bitmap must be dropped while the test still owns its GDI+ session.
+    // A parallel test can mask a late CachedArrow::drop by keeping GDI+ alive.
     #[test]
     fn arrow_loads_from_imageres_and_sits_in_the_bottom_left() {
         let _g = force_for_test(true);
@@ -282,7 +284,9 @@ mod tests {
                 }}
                 any > 100 && top == 0 && bottom_right == 0
             });
+            ARROW.with_borrow_mut(HashMap::clear);
             windows_sys::Win32::Graphics::GdiPlus::GdiplusShutdown(tok);
+            assert!(ARROW.with_borrow(HashMap::is_empty));
             assert!(ok, "the arrow should be opaque only in the bottom-left quadrant");
         }
     }
