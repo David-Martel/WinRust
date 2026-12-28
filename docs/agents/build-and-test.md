@@ -36,22 +36,9 @@ normal debug settings. The bench profile keeps source lines and symbols without 
 
 ## Check dependency reuse and profile a build
 
-After changing either lockfile, run this check from the root. Both trees must resolve the same single version
-of each shared crate. Cargo rejects ambiguous inverse dependencies. Check for missing rows too.
-
-```powershell
-$prior = $null
-foreach ($manifest in 'Cargo.toml', 'plugins/rust-search/Cargo.toml') {
-    $tree = cargo tree --locked --manifest-path $manifest --workspace --depth 0 --prefix none -i sha2 -i zip
-    $versions = @($tree | Where-Object { $_ -match '^(sha2|zip) v' } | Sort-Object)
-    if ($LASTEXITCODE -or $versions.Count -ne 2 -or $versions[0] -notlike 'sha2 v*' -or $versions[1] -notlike 'zip v*') {
-        throw "Missing or ambiguous dependency in $manifest"
-    }
-    if ($prior -and (Compare-Object $prior $versions)) { throw 'Shared versions differ' }
-    $prior = $versions
-}
-$prior
-```
+Run `./scripts/check.ps1 -DependenciesOnly` to check both lockfiles for missing, duplicate or mismatched
+sha2 and zip versions. The full check includes this step. See [fork maintenance](fork.md) for the optional
+Git Guard integration and the upstream review workflow.
 
 For a compiler-cache replay, run the following command twice with different unused target directories,
 then repeat the second directory for a Cargo freshness check. Compare the reports in each target's

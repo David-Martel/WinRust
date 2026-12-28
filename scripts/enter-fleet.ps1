@@ -5,7 +5,9 @@
 param([ValidateRange(1, 256)][int]$Jobs)
 
 $ErrorActionPreference = 'Stop'
-if ($env:CARGO_BUILD_TARGET -or $env:RUSTUP_TOOLCHAIN -or $env:RUSTFLAGS -or $env:CARGO_ENCODED_RUSTFLAGS) {
+if ($env:CARGO_BUILD_TARGET -or $env:RUSTUP_TOOLCHAIN -or $env:RUSTFLAGS -or $env:CARGO_ENCODED_RUSTFLAGS -or
+    $env:CARGO_BUILD_RUSTFLAGS -or $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS -or
+    $env:CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_RUSTFLAGS) {
     throw 'Use a native shell without target, toolchain or rustflags overrides. WinRust pins Rust and needs the static CRT.'
 }
 
