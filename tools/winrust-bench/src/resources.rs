@@ -12,7 +12,7 @@ use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORY
 
 const PROBED_TOOLS: &[&str] = &[
     "samply", "cargo-nextest", "cargo-llvm-lines", "cargo-llvm-cov", "cargo-bloat",
-    "cargo-flamegraph", "cargo-audit", "cargo-deny", "cargo-show-asm", "cargo-machete",
+    "cargo-flamegraph", "cargo-audit", "cargo-deny", "cargo-asm", "cargo-machete",
     "cargo-geiger", "cargo-udeps", "cargo-semver-checks", "hyperfine", "wpr", "xperf", "llvm-size",
 ];
 
@@ -36,6 +36,7 @@ pub struct SccacheStats {
     pub cache_hits: Option<u64>,
     pub cache_misses: Option<u64>,
     pub cache_errors: Option<u64>,
+    pub hit_rate_pct: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -97,13 +98,20 @@ pub(crate) fn parse_sccache_stats(raw: &str) -> Option<SccacheStats> {
         let obj = v.pointer(ptr)?.as_object()?;
         Some(obj.values().filter_map(Value::as_u64).sum())
     };
+    let cache_hits = sum_counts("/stats/cache_hits/counts");
+    let cache_misses = sum_counts("/stats/cache_misses/counts");
+    let hit_rate_pct = match (cache_hits, cache_misses) {
+        (Some(h), Some(m)) if h + m > 0 => Some(((1000.0 * (h as f64) / ((h + m) as f64)).round()) / 10.0),
+        _ => None,
+    };
     Some(SccacheStats {
         version: v.get("version").and_then(Value::as_str).map(str::to_owned),
         cache_location: v.get("cache_location").and_then(Value::as_str).map(str::to_owned),
         compile_requests: v.pointer("/stats/compile_requests").and_then(Value::as_u64),
-        cache_hits: sum_counts("/stats/cache_hits/counts"),
-        cache_misses: sum_counts("/stats/cache_misses/counts"),
+        cache_hits,
+        cache_misses,
         cache_errors: sum_counts("/stats/cache_errors/counts"),
+        hit_rate_pct,
     })
 }
 
@@ -194,5 +202,10 @@ mod tests {
         assert_eq!(s.cache_hits, Some(9));
         assert_eq!(s.cache_misses, Some(3));
         assert_eq!(s.cache_errors, Some(0));
+        assert_eq!(s.hit_rate_pct, Some(75.0));
+
+        let empty = r#"{"version":"0.22.0","stats":{"compile_requests":0,"cache_hits":{"counts":{}},"cache_misses":{"counts":{}},"cache_errors":{"counts":{}}}}"#;
+        let es = parse_sccache_stats(empty).expect("empty sccache stats");
+        assert_eq!(es.hit_rate_pct, None);
     }
 }

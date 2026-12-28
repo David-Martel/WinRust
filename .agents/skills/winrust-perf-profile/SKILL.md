@@ -55,6 +55,10 @@ cargo llvm-lines --locked --manifest-path plugins/rust-search/Cargo.toml --bin r
 - **Event-driven over polling:** Prefer `SetWinEventHook` (scoped to `idProcess` when only Explorer matters), `FindFirstChangeNotificationW`, and `MsgWaitForMultipleObjectsEx` over `thread::sleep` loops or short periodic timers.
 - **Schedule I/O per physical disk:** Use [common/src/storage/parse.rs](../../../common/src/storage/parse.rs) (`MediaKind::recommended_workers`): `Ssd | Nvme` = `cpus.clamp(1, 8)`, `UnknownConservative` = `cpus.clamp(1, 2)`, `Hdd` = `1`. Never promote USB bridges or virtual disks to SSD. Use `IoPriorityHintVeryLow` only for background work the user does not wait on.
 - **Verify exact parity:** Every optimization must match the baseline output counts, ordering, and pagination on edge cases before claiming a win.
+- **Windows PGO and `sccache` hygiene (from `uutils-windows`):**
+  - If a binary exits via `std::process::exit` (`ExitProcess`), CRT `atexit` handlers do not run and `.profraw` files stay 0 bytes; link a `.CRT$XLY` TLS flush callback only into the `-Cprofile-generate` build and verify non-empty profiles before merging.
+  - Disable `sccache` during `-Cprofile-use` (`.profdata` contents are not hashed), pass explicit `--target` so build scripts/proc-macros are not instrumented, and train on inputs separate from timed benchmarks.
+  - Keep release builds portable x86-64 by default; opt into `-C target-cpu=native` only locally so fleet binaries stay portable and share `sccache` keys with CI.
 
 ## Required Evidence in a Performance PR
 

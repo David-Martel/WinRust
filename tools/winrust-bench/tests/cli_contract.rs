@@ -347,12 +347,16 @@ fn phase2_controls_templates_baseline_guard_redaction_and_compat() {
 #[test]
 fn phase3_hyperfine_and_doctor_tool_probes_work() {
     let tmp = TempDir::new("phase3");
+    let (vc, vout, verr) = run_cli(&["--version"]);
+    assert_eq!(vc, 0, "stderr: {verr}");
+    assert_eq!(vout.trim(), "winrust-bench 0.3.0");
     let (dc, dout, derr) = run_cli(&["doctor", "--format", "json"]);
     assert_eq!(dc, 0, "stderr: {derr}");
     let dv: Value = serde_json::from_str(&dout).unwrap();
     assert!(dv["host"]["tools"]["cargo-flamegraph"].is_boolean());
     assert!(dv["host"]["tools"]["cargo-audit"].is_boolean());
     assert!(dv["host"]["tools"]["cargo-deny"].is_boolean());
+    assert!(dv["host"]["tools"]["cargo-asm"].is_boolean());
 
     let stub_dir = tmp.0.join("stub-bin");
     fs::create_dir_all(&stub_dir).unwrap();

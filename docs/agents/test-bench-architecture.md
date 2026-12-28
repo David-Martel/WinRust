@@ -53,7 +53,7 @@ Child processes run inside a kill-on-close Win32 Job Object (`CreateJobObjectW` 
 Benchmark and isolated-desktop cases declare a `prebuild` block instead of timing `cargo test` wrapper overhead:
 
 1. Runs `cargo test --locked --no-run --message-format=json` with `--prebuild-timeout-secs`.
-2. Selects the single `compiler-artifact` line with `profile.test == true` for the exact `target_kind` and `target_name`.
+2. Selects the single `compiler-artifact` line with `profile.test == true` for the exact `target_kind` and `target_name`. On non-zero prebuild exit, extracts up to 3 structured `compiler-message` error diagnostics (`error[code]: message (file:line:col)`) from Cargo JSON stdout (falling back to the last 6 stderr lines).
 3. Inspects the binary's exact byte size, SHA-256 digest (`binary_sha256`), and PE/COFF section virtual sizes (`pe_sections`: `.text`, `.rdata`, `.data`, `.rsrc`, etc.).
 4. Executes the compiled binary directly, separating process `wall_ms` from parsed `inner_ms` (supports `rust-search`, `zipx`, and `winrust-picker` CSV output).
 
@@ -93,7 +93,17 @@ Opt-in profiler modes (`--profile <mode>`, artifacts saved under `--profile-dir`
 
 Every profiler invocation writes into a unique per-run subdirectory (`<profile_dir>/<case>-run-<ts>-<pid>-<seq>`). Prior traces, `.syms.json` sidecars, and timing reports are never deleted; cross-run pruning is intentionally disabled pending explicit ownership markers.
 
-`doctor` also probes `sccache --show-stats --stats-format json` (`metadata.sccache_stats`) and reports expanded tool availability (`cargo-flamegraph`, `cargo-audit`, `cargo-deny`, `cargo-show-asm`, `cargo-machete`, `cargo-geiger`, `cargo-udeps`, `cargo-semver-checks`, `xperf`). When `dhat:` allocation summary lines appear in test output, `result.heap_stats` captures `total_bytes`, `total_blocks`, `tgmax_bytes`, and `tend_bytes`.
+`doctor` also probes `sccache --show-stats --stats-format json` (`metadata.sccache_stats`, including computed `hit_rate_pct` rounded to 1 decimal) and reports expanded tool availability (`cargo-flamegraph`, `cargo-audit`, `cargo-deny`, `cargo-asm`, `cargo-machete`, `cargo-geiger`, `cargo-udeps`, `cargo-semver-checks`, `xperf`). When `dhat:` allocation summary lines appear in test output, `result.heap_stats` captures `total_bytes`, `total_blocks`, `tgmax_bytes`, and `tend_bytes`.
+
+### Windows PGO and `sccache` Hygiene
+
+Lessons proven in `David-Martel/uutils-windows` when tuning Windows Rust binaries:
+
+- **`ExitProcess` skips CRT `atexit` handlers:** Binaries that exit through `std::process::exit` can leave 0-byte `.profraw` files under `-Cprofile-generate`. Link a `.CRT$XLY` TLS callback flushing `__llvm_profile_write_file()` on `DLL_PROCESS_DETACH` only into the instrumented build (never shipped binaries).
+- **Disable `sccache` during `-Cprofile-use`:** `sccache` does not hash `.profdata` file contents, so cached artifacts can silently omit PGO optimization.
+- **Pass explicit `--target` when instrumenting:** Avoids instrumenting build scripts and proc-macros.
+- **Separate train vs. benchmark data and require measurable wins:** Gate PGO adoption on byte-identical output parity plus a reproducible speedup over a control build, using interleaved rounds to cancel thermal/background drift.
+- **Keep release builds portable by default:** Use `-C target-cpu=native` only as an explicit local opt-in; copying native binaries across fleet CPUs risks illegal-instruction crashes and splits `sccache` keys from CI.
 
 If a profiler binary is missing or ETW access is denied, the harness reports `UNSUPPORTED` by default or `FAIL` when `--require-profile-tools` is set.
 

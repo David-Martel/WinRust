@@ -74,6 +74,43 @@ fn build_cargo_args(spec: &PrebuildSpec, repo_root: &Path) -> Result<Vec<String>
     Ok(args)
 }
 
+/// Extracts bounded compiler error diagnostics from `cargo --message-format=json` stdout.
+pub(crate) fn extract_cargo_diagnostics(stdout: &str, max_errors: usize) -> Vec<String> {
+    if max_errors == 0 { return Vec::new(); }
+    let mut errors = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') { continue; }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else { continue };
+        if v.get("reason").and_then(Value::as_str) != Some("compiler-message") { continue; }
+        if v.pointer("/message/level").and_then(Value::as_str) != Some("error") { continue; }
+        let msg = v.pointer("/message/message").and_then(Value::as_str).unwrap_or("compiler error").trim();
+        let code = v.pointer("/message/code/code").and_then(Value::as_str);
+        let spans = v.pointer("/message/spans").and_then(Value::as_array);
+        let primary = spans.and_then(|arr| {
+            arr.iter().find(|s| s.get("is_primary").and_then(Value::as_bool) == Some(true)).or_else(|| arr.first())
+        });
+        let loc = primary.and_then(|s| {
+            let file = s.get("file_name").and_then(Value::as_str)?;
+            let line_no = s.get("line_start").and_then(Value::as_u64)?;
+            let col = s.get("column_start").and_then(Value::as_u64);
+            Some(match col {
+                Some(c) => format!("{file}:{line_no}:{c}"),
+                None => format!("{file}:{line_no}"),
+            })
+        });
+        let formatted = match (code, loc) {
+            (Some(c), Some(l)) => format!("error[{c}]: {msg} ({l})"),
+            (Some(c), None) => format!("error[{c}]: {msg}"),
+            (None, Some(l)) => format!("error: {msg} ({l})"),
+            (None, None) => format!("error: {msg}"),
+        };
+        errors.push(formatted);
+        if errors.len() >= max_errors { break; }
+    }
+    errors
+}
+
 pub(crate) fn run_bounded_prebuild(program: &str, args: &[String], cwd: &Path, jobs: usize, timeout_secs: u64) -> Result<String, String> {
     let envs = [("CARGO_BUILD_JOBS", jobs.max(1).to_string())];
     let sample = telemetry::run_once_with_limit(program, args, cwd, timeout_secs, &envs, MAX_PREBUILD_CAPTURE_BYTES)
@@ -82,8 +119,13 @@ pub(crate) fn run_bounded_prebuild(program: &str, args: &[String], cwd: &Path, j
         return Err(format!("prebuild timed out after {timeout_secs}s"));
     }
     if sample.exit_code != Some(0) {
-        let tail: String = sample.stderr.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
-        return Err(format!("prebuild failed ({:?}): {tail}", sample.exit_code));
+        let diags = extract_cargo_diagnostics(&sample.stdout, 3);
+        let detail = if !diags.is_empty() {
+            diags.join(" | ")
+        } else {
+            sample.stderr.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ")
+        };
+        return Err(format!("prebuild failed ({:?}): {detail}", sample.exit_code));
     }
     Ok(sample.stdout)
 }
@@ -326,6 +368,28 @@ mod tests {
         assert_eq!(hs.get("total_blocks"), Some(&42));
         assert_eq!(hs.get("tgmax_bytes"), Some(&65_536));
         assert_eq!(hs.get("tend_bytes"), Some(&0));
+    }
+
+    // Protects prebuild failure diagnostics extraction from Cargo JSON output.
+    // Detects ignoring compiler error messages, including warnings, or failing to cap results.
+    // Needs: none. Breadcrumb: tools/winrust-bench/src/prebuild.rs.
+    #[test]
+    fn extract_cargo_diagnostics_captures_bounded_errors_and_ignores_warnings() {
+        let stream = concat!(
+            r#"{"reason":"compiler-message","message":{"level":"warning","message":"unused var","code":{"code":"unused_variables"},"spans":[{"file_name":"src/a.rs","line_start":1,"column_start":5,"is_primary":true}]}}"#, "\n",
+            r#"{"reason":"compiler-message","message":{"level":"error","message":"cannot find value `x`","code":{"code":"E0425"},"spans":[{"file_name":"src/b.rs","line_start":12,"column_start":9,"is_primary":false},{"file_name":"src/c.rs","line_start":42,"column_start":7,"is_primary":true}]}}"#, "\n",
+            r#"{"reason":"compiler-message","message":{"level":"error","message":"mismatched types","code":null,"spans":[{"file_name":"src/d.rs","line_start":8,"column_start":null,"is_primary":true}]}}"#, "\n",
+            r#"{"reason":"compiler-message","message":{"level":"error","message":"third error","code":{"code":"E0001"},"spans":[]}}"#, "\n",
+            r#"{"reason":"compiler-message","message":{"level":"error","message":"fourth error","code":{"code":"E0002"},"spans":[]}}"#
+        );
+        let diags = extract_cargo_diagnostics(stream, 3);
+        assert_eq!(diags, vec![
+            "error[E0425]: cannot find value `x` (src/c.rs:42:7)",
+            "error: mismatched types (src/d.rs:8)",
+            "error[E0001]: third error",
+        ]);
+        assert!(extract_cargo_diagnostics("not json\n", 3).is_empty());
+        assert!(extract_cargo_diagnostics(stream, 0).is_empty());
     }
 
     // Protects prebuild execution against hanging indefinitely on a stalled Cargo lock or build script.
