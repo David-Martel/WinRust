@@ -2,6 +2,14 @@
   "schema": "winrust.catalog.v1",
   "targets": [
     {
+      "id": "reshell-log",
+      "component": "ReShell",
+      "windows_target": "PowerShell Get-Content, literal filtering and Select-Object -Last",
+      "parity": "partial",
+      "implemented_capabilities": ["One-shot UTF-8 file tail after case-sensitive literal filtering"],
+      "missing_capabilities": ["Windows Event Log channels", "Live follow mode"]
+    },
+    {
       "id": "rust-search",
       "component": "plugins/rust-search",
       "windows_target": "Windows Search (WSearch) / SearchHost / dir /s",
@@ -404,6 +412,39 @@
       "requires_admin": false,
       "requires_live_vm": false,
       "expect": { "min_tests_passed": 2 }
+    },
+    {
+      "id": "contract-reshell-log",
+      "target_id": "reshell-log",
+      "lane": "unit",
+      "tier": "fast",
+      "description": "Check ReShell log exit codes, output, Unicode, filtering and bounds on temporary files.",
+      "program": "cargo",
+      "args": ["test", "--locked", "-p", "reshell", "--test", "log_cli"],
+      "cwd": ".",
+      "timeout_secs": 180,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "expect": { "exact_tests_passed": 3 }
+    },
+    {
+      "id": "bench-reshell-log",
+      "target_id": "reshell-log",
+      "lane": "bench",
+      "tier": "bench",
+      "description": "Generate 100000 rows and check sparse and dense tails. Wall time includes generation and both launches. Memory describes the test driver.",
+      "prebuild": {
+        "package": "reshell",
+        "profile": "bench",
+        "target_kind": "test",
+        "target_name": "log_cli"
+      },
+      "args": ["bench_filtered_tail", "--exact", "--ignored", "--nocapture"],
+      "cwd": ".",
+      "timeout_secs": 180,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "expect": { "exact_tests_passed": 1, "output_contains": ["verified 100000 rows and 3 matching lines in sparse and dense scans"] }
     },
     {
       "id": "unit-rtaskmgr",

@@ -1,9 +1,12 @@
+mod log;
 mod saver;
 mod watchdog;
 
-fn main() {
+fn main() -> std::process::ExitCode {
     let a: Vec<String> = winrust_common::launch::args().skip(1).collect();
     let code = match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        // The file name can contain unpaired UTF-16 surrogates. Keep the original path.
+        ["log", ..] => log::run(std::env::args_os().skip(2)),
         ["saver", m @ ("on" | "off")] => saver::run(*m == "on"),
         ["hotkeys"] | [] => {
             // one watchdog per session: the copy in Program Files and the one in the user folder must not both run
@@ -18,11 +21,13 @@ fn main() {
             0
         }
         _ => {
+            eprintln!("{}", log::USAGE);
             eprintln!("{}", winrust_common::t!("usage: reshell saver on|off | hotkeys (default)", "usage: reshell saver on|off | hotkeys (default)", ar: "الاستخدام: reshell saver on|off | hotkeys (الافتراضي)", tw: "用法：reshell saver on|off | hotkeys（預設）", uk: "використання: reshell saver on|off | hotkeys (типово)", es: "uso: reshell saver on|off | hotkeys (predeterminado)", de: "Verwendung: reshell saver on|off | hotkeys (Standard)", pl: "użycie: reshell saver on|off | hotkeys (domyślnie)"));
             2
         }
     };
-    std::process::exit(code);
+    // Return normally so the runtime can flush redirected output and coverage counters.
+    std::process::ExitCode::from(code as u8)
 }
 
 /// `%LOCALAPPDATA%\reshell`: the saver's saved refresh rate and the watchdog's log.
