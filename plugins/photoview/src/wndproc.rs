@@ -125,16 +125,7 @@ pub(crate) unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: 
                 } else {
                     anim::reset();
                     cancel_hq(hwnd);
-                    APP.with_borrow_mut(|a| match r {
-                        Ok((i, alpha)) => {
-                            a.shown_stamp = stamp;
-                            a.img_gen = a.img_gen.wrapping_add(1); // new pixels: the scaled copy is stale even at the same size (#510)
-                            a.small.clear();
-                            a.immediate_hq = true;
-                            (a.img, a.has_alpha, a.note) = (Some(Arc::new(i)), alpha, String::new())
-                        }
-                        Err(e) => (a.img, a.has_alpha, a.note) = (None, false, winrust_common::tf!("Не удалось открыть это изображение: {}", "Cannot open this picture: {}", ar: "تعذّر فتح هذه الصورة: {}", ja: "この画像を開けません: {}", pt: "Não foi possível abrir esta imagem: {}", zh: "无法打开这张图片：{}", es: "No se puede abrir esta imagen: {}", de: "Dieses Bild kann nicht geöffnet werden: {}", fr: "Impossible d’ouvrir cette image : {}", tr: "Bu resim açılamadı: {}", tw: "無法開啟此圖片：{}", uk: "Не вдалося відкрити це зображення: {}", pl: "Nie można otworzyć tego obrazu: {}", e)),
-                    });
+                    APP.with_borrow_mut(|a| finish_decode(a, stamp, r));
                     InvalidateRect(hwnd, null(), 0);
                     title(hwnd);
                     ahead::start();
@@ -291,6 +282,21 @@ pub(crate) fn photo_key_action(table: &winrust_common::shortcuts::Table, vk: u32
     (mods == MOD_CONTROL && vk == b'C' as u32 && !taken(mods, vk)).then_some(KeyAction::Copy)
 }
 
+/// Apply the result only after the window has checked its generation.
+fn finish_decode(a: &mut crate::App, stamp: Option<ahead::Stamp>, r: Result<(decode::Img, bool), String>) {
+    // The error screen also offers file actions. Keep the identity from this attempt only.
+    a.shown_stamp = stamp;
+    match r {
+        Ok((i, alpha)) => {
+            a.img_gen = a.img_gen.wrapping_add(1); // new pixels: the scaled copy is stale even at the same size (#510)
+            a.small.clear();
+            a.immediate_hq = true;
+            (a.img, a.has_alpha, a.note) = (Some(Arc::new(i)), alpha, String::new())
+        }
+        Err(e) => (a.img, a.has_alpha, a.note) = (None, false, winrust_common::tf!("Не удалось открыть это изображение: {}", "Cannot open this picture: {}", ar: "تعذّر فتح هذه الصورة: {}", ja: "この画像を開けません: {}", pt: "Não foi possível abrir esta imagem: {}", zh: "无法打开这张图片：{}", es: "No se puede abrir esta imagen: {}", de: "Dieses Bild kann nicht geöffnet werden: {}", fr: "Impossible d’ouvrir cette image : {}", tr: "Bu resim açılamadı: {}", tw: "無法開啟此圖片：{}", uk: "Не вдалося відкрити це зображення: {}", pl: "Nie można otworzyć tego obrazu: {}", e)),
+    }
+}
+
 /// A held Delete must not recycle the replacement that the first key press just reloaded.
 pub(crate) const fn allow_key_event(act: KeyAction, lp: LPARAM) -> bool {
     !((lp & (1 << 30)) != 0 && matches!(act, KeyAction::Rotate(_) | KeyAction::Print | KeyAction::Delete))
@@ -299,6 +305,20 @@ pub(crate) const fn allow_key_event(act: KeyAction, lp: LPARAM) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{APP, DECODING, KeyAction, Relaxed, WM_IMG, allow_key_event, anim, proc};
+
+    // Protects file identity on the error screen in wndproc.rs. A lost stamp
+    // makes menu.rs reload the same failed image forever. No shell operation.
+    #[test]
+    fn failed_decode_keeps_only_the_current_file_identity() {
+        let path = std::env::current_exe().unwrap();
+        let stamp = crate::ahead::stamp(&path).expect("local executable has a file ID");
+        let mut app = crate::App::default();
+        super::finish_decode(&mut app, Some(stamp), Err("unsupported".into()));
+        assert!(app.shown_stamp == Some(stamp));
+        assert!(app.img.is_none() && app.note.contains("unsupported"));
+        super::finish_decode(&mut app, None, Err("unavailable".into()));
+        assert!(app.shown_stamp.is_none());
+    }
 
     #[test]
     fn stale_decode_leaves_the_current_animation_rotated() {
