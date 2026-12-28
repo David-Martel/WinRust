@@ -288,18 +288,9 @@ fn execute(args: &[String]) -> Result<ExitCode, (ExitCode, String)> {
     }
 }
 
-fn maybe_run_hyperfine_stub(args: &[String]) -> Option<ExitCode> {
-    env::var_os("WINRUST_BENCH_HYPERFINE_STUB")?;
-    let out = args.windows(2).find(|w| w[0] == "--export-json").map(|w| &w[1])?;
-    let cmd = args.last().cloned().unwrap_or_default();
-    let body = serde_json::json!({"results":[{"command":cmd,"mean":0.042,"stddev":0.002,"median":0.041,"min":0.040,"max":0.045,"user":0.020,"system":0.005}]}).to_string();
-    Some(if fs::write(out, body).is_ok() { ExitCode::SUCCESS } else { ExitCode::from(1) })
-}
-
 fn main() -> ExitCode {
     winrust_common::utf8_console();
     let args: Vec<String> = env::args().skip(1).collect();
-    if let Some(code) = maybe_run_hyperfine_stub(&args) { return code; }
     match execute(&args) {
         Ok(code) => code,
         Err((code, msg)) => { eprintln!("winrust-bench: {msg}"); code }

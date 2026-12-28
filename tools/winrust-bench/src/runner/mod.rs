@@ -1,5 +1,5 @@
 //! Parallel/exclusive lane scheduler, Cargo JSON prebuilder, controls, and profiler orchestration.
-mod checks;
+pub(crate) mod checks;
 
 use crate::{
     catalog::{CaseEntry, Catalog, FixtureInfo},

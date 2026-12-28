@@ -80,6 +80,12 @@ pub(super) fn build_flamegraph_args(
 ) -> Result<(Vec<String>, PathBuf), String> {
     let mut args = vec!["flamegraph".into(), "--locked".into(), "--output".into(), svg.to_string_lossy().into_owned()];
     if let Some(spec) = case.prebuild.as_ref() {
+        if spec.target_kind != "test" {
+            return Err(format!(
+                "flamegraph does not support prebuilt target_kind '{}' for case '{}' (use samply or wpr-cpu for prebuilt bin unit-test binaries)",
+                spec.target_kind, case.id
+            ));
+        }
         let manifest = spec.manifest_path.as_deref().unwrap_or("Cargo.toml");
         args.push("--manifest-path".into());
         args.push(repo_root.join(manifest).to_string_lossy().into_owned());
@@ -87,11 +93,8 @@ pub(super) fn build_flamegraph_args(
         if let Some(prof) = spec.profile.as_deref() {
             if prof == "release" { args.push("--release".into()); } else { args.push("--profile".into()); args.push(prof.to_owned()); }
         }
-        match spec.target_kind.as_str() {
-            "bin" => { args.push("--bin".into()); args.push(spec.target_name.clone()); }
-            "test" => { args.push("--test".into()); args.push(spec.target_name.clone()); }
-            other => return Err(format!("flamegraph does not support target_kind '{other}' for case '{}'", case.id)),
-        }
+        args.push("--test".into());
+        args.push(spec.target_name.clone());
         args.extend(spec.extra_args.iter().cloned());
     } else if case.program == "SELF" {
         args.push("--manifest-path".into());
@@ -200,6 +203,10 @@ where
     };
     if run_sample.timed_out { return fail(format!("target timed out under wpr after {timeout_secs}s")); }
     if run_sample.exit_code != Some(0) { return fail(format!("target exit {:?} under wpr: {}", run_sample.exit_code, sample_tail(&run_sample, 3))); }
+    let combined = format!("{}\n{}", run_sample.stdout, run_sample.stderr);
+    if let Err(msg) = crate::runner::checks::verify_expectations(&case.expect, &combined) {
+        return fail(format!("target under wpr failed expectations: {msg}"));
+    }
     let Some(size) = fs::metadata(etl).ok().filter(|m| m.is_file() && m.len() > 0).map(|m| m.len()) else {
         return fail(format!("WPR ETL trace missing or empty at {}", etl.display()));
     };
@@ -278,6 +285,9 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["--manifest-path", &root.join("plugins/rust-search/Cargo.toml").to_string_lossy()]));
         assert!(args.windows(2).any(|w| w == ["--test", "rs_tests"]));
         assert!(args.ends_with(&["--".into(), "my_test".into(), "--exact".into(), "--ignored".into()]));
+        let cat = crate::catalog::Catalog::parse(crate::catalog::DEFAULT_CATALOG_JSON).unwrap();
+        let excl = cat.cases.iter().find(|x| x.id == "bench-search-exclusions").unwrap();
+        assert!(build_flamegraph_args(excl, &excl.args, svg, root).is_err(), "prebuilt bin unit-test case must be rejected");
         assert!(build_flamegraph_args(&mk_case("raw", "cargo", None), &[], svg, root).is_err());
         assert!(build_flamegraph_args(&mk_case("ps", "pwsh", None), &[], svg, root).is_err());
     }
@@ -287,10 +297,9 @@ mod tests {
         assert!(!is_etw_blocked("network error while starting"));
         assert!(is_etw_blocked("error 0xC5585011 access is denied"));
         let root = Path::new(".");
-        let c = mk_case("wpr-t", "SELF", None);
-        let dir = std::env::temp_dir().join(format!("winrust-wpr-ut-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let mut c = mk_case("wpr-t", "SELF", None);
+        c.expect.output_contains = vec!["expected-marker".into()];
+        let dir = unique_run_dir(&std::env::temp_dir(), "winrust-wpr-ut").unwrap();
         let etl = dir.join("partial.etl");
         fs::write(&etl, b"partial-etl-bytes").unwrap();
         let opts = ProfileOptions::default();
@@ -330,8 +339,17 @@ mod tests {
         });
         assert_eq!(r_tgt.status, "FAIL");
 
-        // Happy path: all 4 steps succeed and ETL exists.
-        let r_ok = run_wpr_cpu_with(&c, "p.exe", &[], &etl, "inst", root, 5, opts, |_, _, _, _| Ok(mk_sample(Some(0), false, "")));
+        // Target exit 0 without expected output marker must FAIL.
+        let r_exp = run_wpr_cpu_with(&c, "p.exe", &[], &etl, "inst", root, 5, opts, |_, _, _, _| Ok(mk_sample(Some(0), false, "")));
+        assert_eq!(r_exp.status, "FAIL");
+        assert!(r_exp.message.unwrap_or_default().contains("expectations"));
+
+        // Happy path: all 4 steps and target expectations succeed and ETL exists.
+        let r_ok = run_wpr_cpu_with(&c, "p.exe", &[], &etl, "inst", root, 5, opts, |_, _, _, _| {
+            let mut s = mk_sample(Some(0), false, "");
+            s.stdout = "expected-marker".into();
+            Ok(s)
+        });
         assert_eq!(r_ok.status, "PASS");
         assert_eq!(r_ok.artifact_size_bytes, Some(17));
         let _ = fs::remove_dir_all(&dir);

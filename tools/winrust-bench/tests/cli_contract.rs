@@ -356,14 +356,35 @@ fn phase3_hyperfine_and_doctor_tool_probes_work() {
 
     let stub_dir = tmp.0.join("stub-bin");
     fs::create_dir_all(&stub_dir).unwrap();
-    fs::copy(bin(), stub_dir.join("hyperfine.exe")).unwrap();
+    let stub_src = stub_dir.join("hyperfine_stub.rs");
+    let stub_exe = stub_dir.join("hyperfine.exe");
+    fs::write(
+        &stub_src,
+        r#"use std::{env, fs};
+fn json_str(s: &str) -> String { format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")) }
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let out = args.windows(2).find(|w| w[0] == "--export-json").map(|w| &w[1]).expect("--export-json");
+    let cmd = args.last().cloned().unwrap_or_default();
+    let body = format!("{{\"results\":[{{\"command\":{},\"mean\":0.042,\"stddev\":0.002,\"median\":0.041,\"min\":0.040,\"max\":0.045,\"user\":0.020,\"system\":0.005}}]}}", json_str(&cmd));
+    fs::write(out, body).unwrap();
+}"#,
+    ).unwrap();
+    let mut rc = Command::new("rustc");
+    rc.args(["--edition=2021", "-O", &stub_src.to_string_lossy(), "-o", &stub_exe.to_string_lossy()]);
+    if let Some(vc) = std::env::var_os("VCToolsInstallDir") {
+        let host = if cfg!(target_arch = "aarch64") { r"bin\Hostarm64\arm64\link.exe" } else { r"bin\HostX64\x64\link.exe" };
+        let linker = std::path::PathBuf::from(vc).join(host);
+        if linker.is_file() { rc.arg("-C").arg(format!("linker={}", linker.display())); }
+    }
+    let rustc = rc.output().expect("compile test-only hyperfine stub");
+    assert!(rustc.status.success(), "stub rustc failed: {}", String::from_utf8_lossy(&rustc.stderr));
     let cat = tmp.0.join("hf.json");
     fs::write(
         &cat,
         r#"{"schema":"winrust.catalog.v1","targets":[{"id":"t","component":"c","windows_target":"w","parity":"partial"}],"cases":[{"id":"hf-quote","target_id":"t","lane":"bench","tier":"fast","description":"quote test","program":"SELF","args":["--version","foo\\bar","don't"],"cwd":".","timeout_secs":15,"requires_admin":false,"requires_live_vm":false}]}"#,
     ).unwrap();
     let out = Command::new(bin())
-        .env("WINRUST_BENCH_HYPERFINE_STUB", "1")
         .env("PATH", &stub_dir)
         .args([
             "run", "--catalog", &cat.to_string_lossy(), "--allow-custom-catalog",
