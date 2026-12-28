@@ -194,6 +194,57 @@ mod tests {
     use super::*;
     use crate::jobs::walk::job_done;
 
+    /// Compare peak working set and pack time across the in-memory/streaming cutover.
+    /// Eight copies of one local fixture isolate ZIP work from directory traversal.
+    #[test]
+    #[ignore = "writes and verifies a synthetic 96 MiB ZIP workload"]
+    fn bench_pack_streams() -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{Read, Write};
+        let d = std::env::temp_dir().join(format!("rx-pack-bench-{}", std::process::id()));
+        std::fs::create_dir(&d)?;
+        let (src, dest) = (d.join("source"), d.join("packed.zip"));
+        let mut block = vec![0u8; 64 << 10];
+        let mut state = 7u32;
+        for byte in &mut block {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            *byte = (state >> 24) as u8;
+        }
+        let blocks = 192;
+        let mut source = std::fs::File::create_new(&src)?;
+        for i in 0..blocks {
+            block[0] = i as u8; // detect duplicated or reordered chunks, including across 1 MiB boundaries
+            source.write_all(&block)?;
+        }
+        drop(source);
+        let size = (blocks * block.len()) as u64;
+        let entries: Vec<Entry> = (0..8).map(|i| (src.clone(), format!("item-{i}").into(), Some(size))).collect();
+        let p = Progress::new(String::new());
+        let start = std::time::Instant::now();
+        write_zip(std::fs::File::create_new(&dest)?, std::slice::from_ref(&src), &dest, &entries, &p)?;
+        let elapsed = start.elapsed();
+        assert_eq!(p.files.load(Relaxed), 8);
+        assert_eq!(p.bytes.load(Relaxed), 8 * size);
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&dest)?)?;
+        assert_eq!(archive.len(), 8);
+        let mut chunk = vec![0; block.len()];
+        for i in 0..8 {
+            let name = format!("item-{i}");
+            let mut entry = archive.by_name(&name)?;
+            for index in 0..blocks {
+                block[0] = index as u8;
+                entry.read_exact(&mut chunk)?;
+                assert!(chunk == block, "content changed in {name} block {index}");
+            }
+            assert_eq!(entry.read(&mut chunk)?, 0);
+        }
+        drop(archive);
+        std::fs::remove_file(src)?;
+        std::fs::remove_file(dest)?;
+        std::fs::remove_dir(d)?;
+        println!("BENCH pack verified 8 entries 100663296 B in {elapsed:?}");
+        Ok(())
+    }
+
     #[test]
     fn packing_can_be_undone_while_the_archive_is_untouched() {
         let d = std::env::temp_dir().join(format!("rx-pack-undo-{}", std::process::id()));
