@@ -185,7 +185,7 @@ pub fn run_profile(
         ProfileMode::Samply => run_samply(case, prog, effective_args, &out_dir, repo_root, timeout_secs, opts),
         ProfileMode::Hyperfine => extra::run_hyperfine(case, prog, effective_args, &out_dir, repo_root, timeout_secs, opts),
         ProfileMode::Flamegraph => extra::run_flamegraph(case, effective_args, &out_dir, repo_root, timeout_secs, jobs, opts),
-        ProfileMode::WprCpu => extra::run_wpr_cpu(case, prog, effective_args, &out_dir, repo_root, timeout_secs, opts),
+        ProfileMode::WprCpu => extra::run_wpr_cpu(case, prog, effective_args, &out_dir, repo_root, timeout_secs, jobs, opts),
         ProfileMode::LlvmLines => {
             let mut args = vec!["llvm-lines".into(), "--locked".into()];
             if let Err(e) = push_cargo_target_args(&mut args, case, repo_root, true, true) { return Some(ProfileReport::unavailable(mode, opts.require_tools, e)); }

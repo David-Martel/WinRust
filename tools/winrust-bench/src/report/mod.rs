@@ -98,6 +98,7 @@ pub(super) fn meta_json(m: &RunMetadata) -> Value {
             "version": s.version, "cache_location": s.cache_location,
             "compile_requests": s.compile_requests, "cache_hits": s.cache_hits,
             "cache_misses": s.cache_misses, "cache_errors": s.cache_errors,
+            "hit_rate_pct": s.hit_rate_pct,
         })),
         "harness_cpu_ms": m.harness_cpu_ms,
         "reproducibility": {

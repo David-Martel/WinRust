@@ -225,7 +225,7 @@ where
 
 pub(super) fn run_wpr_cpu(
     case: &CaseEntry, prog: &str, effective_args: &[String], out_dir: &Path, repo_root: &Path,
-    timeout_secs: u64, opts: ProfileOptions,
+    timeout_secs: u64, jobs: usize, opts: ProfileOptions,
 ) -> ProfileReport {
     if !find_tool_in_path("wpr") {
         return ProfileReport::unavailable(ProfileMode::WprCpu, opts.require_tools, "wpr not found on PATH".into());
@@ -236,8 +236,10 @@ pub(super) fn run_wpr_cpu(
     };
     let etl = run_dir.join(format!("{}.etl", case.id));
     let instance = next_wpr_instance();
+    let target_envs = [("CARGO_BUILD_JOBS", jobs.max(1).to_string())];
     run_wpr_cpu_with(case, prog, effective_args, &etl, &instance, repo_root, timeout_secs, opts, |p, a, cwd, t| {
-        telemetry::run_once_with_limit(p, a, cwd, t, &[], MAX_PROFILE_CAPTURE_BYTES).map_err(|e| e.to_string())
+        let envs: &[(&str, String)] = if p == "wpr" { &[] } else { &target_envs };
+        telemetry::run_once_with_limit(p, a, cwd, t, envs, MAX_PROFILE_CAPTURE_BYTES).map_err(|e| e.to_string())
     })
 }
 
