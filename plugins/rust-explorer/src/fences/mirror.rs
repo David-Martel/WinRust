@@ -96,6 +96,8 @@ pub(crate) fn poll_folder_sheets() {
     update_folder_sheets(poll_sheet_folder);
 }
 
+// Note: `FENCES` stays locked while polling/refreshing mapped folders; on slow/offline network paths
+// a triggered `read_dir` can briefly delay UI reads until it returns.
 fn update_folder_sheets(refresh: fn(&mut Sheet) -> bool) {
     let mut changed = vec![];
     if let Ok(mut fences) = FENCES.lock() {
@@ -177,37 +179,79 @@ pub(crate) fn item_path(sheet: &Sheet, name: &str) -> PathBuf {
 mod watch_tests {
     use super::*;
 
+    struct OwnedDir(PathBuf);
+    impl OwnedDir {
+        fn new(tag: &str) -> std::io::Result<Self> {
+            let base = std::env::temp_dir();
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            for seq in 0u32..1000 {
+                let p = base.join(format!("winrust-fence-{tag}-{}-{stamp}-{seq}", std::process::id()));
+                match fs::create_dir(&p) {
+                    Ok(()) => return Ok(Self(p)),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "could not allocate unique temp dir"))
+        }
+    }
+    impl Drop for OwnedDir {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
     #[test]
-    fn idle_poll_keeps_the_watch_and_name_changes_refresh_the_sheet() {
-        let dir = std::env::temp_dir().join(format!("winrust-fence-watch-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        fs::write(dir.join("b"), "").unwrap();
+    fn idle_poll_keeps_the_watch_and_name_changes_refresh_the_sheet() -> std::io::Result<()> {
+        let owned = OwnedDir::new("watch")?;
+        let dir = &owned.0;
+        fs::write(dir.join("b"), "")?;
         let mut sheet = Sheet::new("mirror");
         sheet.folder = Some(dir.clone());
         assert!(poll_sheet_folder(&mut sheet));
-        let started = sheet.watch.as_ref().unwrap().started;
+        let started = sheet.watch.as_ref().ok_or_else(|| std::io::Error::other("missing watch"))?.started;
         for _ in 0..30 { assert!(!poll_sheet_folder(&mut sheet)); }
-        assert_eq!(sheet.watch.as_ref().unwrap().started, started);
+        assert_eq!(sheet.watch.as_ref().map(|w| w.started), Some(started));
 
-        let refresh = |sheet: &mut Sheet| {
-            let watch = sheet.watch.as_ref().unwrap();
+        let refresh = |sheet: &mut Sheet| -> std::io::Result<()> {
+            let watch = sheet.watch.as_ref().ok_or_else(|| std::io::Error::other("missing watch"))?;
             assert_eq!(unsafe { WaitForSingleObject(watch.handle as _, 2000) }, 0);
             assert!(poll_sheet_folder(sheet));
+            Ok(())
         };
-        fs::create_dir(dir.join("a")).unwrap();
-        refresh(&mut sheet);
+        fs::create_dir(dir.join("a"))?;
+        refresh(&mut sheet)?;
         assert_eq!(sheet.items, ["b", "a"]);
-        fs::rename(dir.join("b"), dir.join("c")).unwrap();
-        refresh(&mut sheet);
+        fs::rename(dir.join("b"), dir.join("c"))?;
+        refresh(&mut sheet)?;
         assert_eq!(sheet.items, ["a", "c"]);
-        fs::remove_dir(dir.join("a")).unwrap();
-        refresh(&mut sheet);
+        fs::remove_dir(dir.join("a"))?;
+        refresh(&mut sheet)?;
         assert_eq!(sheet.items, ["c"]);
 
-        sheet.watch.as_mut().unwrap().started -= Duration::from_secs(61);
+        // Watch expiry (>60s) reopens cleanly without spurious refresh.
+        sheet.watch.as_mut().ok_or_else(|| std::io::Error::other("missing watch"))?.started -= Duration::from_secs(61);
         assert!(!poll_sheet_folder(&mut sheet));
-        assert!(sheet.watch.as_ref().unwrap().quiet());
-        drop(sheet);
-        fs::remove_dir_all(dir).unwrap();
+        assert!(sheet.watch.as_ref().is_some_and(FolderWatch::quiet));
+
+        // Watch loss (None) and forced refresh pick up out-of-band changes.
+        sheet.watch = None;
+        fs::write(dir.join("d"), "")?;
+        assert!(refresh_sheet_folder(&mut sheet));
+        assert_eq!(sheet.items, ["c", "d"]);
+        assert!(sheet.watch.is_some());
+
+        // Failed enumeration keeps the last loaded items and clears the watch for retry.
+        drop(sheet.watch.take());
+        fs::remove_dir_all(dir)?;
+        assert!(!refresh_sheet_folder(&mut sheet));
+        assert_eq!(sheet.items, ["c", "d"]);
+        assert!(sheet.watch.is_none());
+
+        // Recovery after folder reappears restores items and re-arms the watch.
+        fs::create_dir(dir)?;
+        fs::write(dir.join("e"), "")?;
+        assert!(poll_sheet_folder(&mut sheet));
+        assert_eq!(sheet.items, ["e"]);
+        assert!(sheet.watch.is_some());
+        Ok(())
     }
 }
