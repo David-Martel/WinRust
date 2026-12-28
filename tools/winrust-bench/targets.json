@@ -508,6 +508,39 @@
       "expect": { "min_tests_passed": 1 }
     },
     {
+      "id": "unit-start-order",
+      "target_id": "topbar",
+      "lane": "unit",
+      "tier": "fast",
+      "description": "Check Start row identities under repeated labels, Unicode headings and folder membership changes.",
+      "program": "cargo",
+      "args": ["test", "--locked", "-p", "topbar", "--bin", "topbar", "fly::start::start_tests::row_parity_"],
+      "cwd": ".",
+      "timeout_secs": 240,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "expect": { "exact_tests_passed": 3 }
+    },
+    {
+      "id": "bench-start-order",
+      "target_id": "topbar",
+      "lane": "bench",
+      "tier": "bench",
+      "description": "Group synthetic Start rows by heading and check every row ID against an independent order before and during timing.",
+      "prebuild": {
+        "package": "topbar",
+        "profile": "bench",
+        "target_kind": "bin",
+        "target_name": "topbar"
+      },
+      "args": ["fly::start::start_tests::bench_start_sections", "--exact", "--ignored", "--nocapture"],
+      "cwd": "plugins/topbar",
+      "timeout_secs": 180,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "expect": { "exact_tests_passed": 1, "output_contains": ["BENCH Start verified 128 x 4096 rows in "] }
+    },
+    {
       "id": "unit-topbar",
       "target_id": "topbar",
       "lane": "unit",

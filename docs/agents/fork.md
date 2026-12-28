@@ -5,6 +5,36 @@ Its main branch carries the [toolchain pin](../../rust-toolchain.toml), [build p
 and [CargoTools session](../../scripts/enter-fleet.ps1). Keep the search service's unwind behavior and the
 static runtime. Test launcher scripting compatibility before updating Rhai beyond 1.27.
 
+## Check Start row order before timing it
+
+Run the [two cases](../../tools/winrust-bench/targets.json) from the workspace root.
+
+```powershell
+cargo run --locked -p winrust-bench -- run --case unit-start-order
+cargo run --locked -p winrust-bench -- run --case bench-start-order --warmup 1 --iterations 7
+```
+
+[Upstream #4264](https://github.com/HuhDept/WinRust/pull/4264) moves grouping into
+the [filter cache](../../plugins/topbar/src/fly/start/filter.rs). Drawing and row actions
+must use the same app IDs. The [loader](../../plugins/topbar/src/fly/start/loader.rs)
+discards singleton groups so a folder that shrinks to one shortcut loses its indentation.
+The [layout](../../plugins/topbar/src/fly/start_pins_ui/layout.rs) refreshes settings.
+Row lookup reuses the [loaded settings](../../plugins/topbar/src/start_prefs.rs).
+
+The [fixtures](../../plugins/topbar/src/fly/start/start_tests.rs) check distinct row IDs even when labels repeat.
+An isolated test process compares layout with action lookup before and after expanding a folder.
+The benchmark checks every row
+against a fixed order before timing, then repeats 128 times with 4,096 synthetic rows.
+It includes allocating indices, computing Unicode headings, [stable sorting](../../plugins/topbar/src/fly/start/catalog.rs)
+and checking output. The harness also measures process startup. These are CPU tests.
+Before deployment, verify clicks, Enter, context-menu targets, style changes and folder
+refresh in an isolated Windows desktop. Keep shell replacement out of automated tests.
+
+| Reviewed selectors | Git blob | Review disposition |
+|---|---|---|
+| `row_parity_*`, `bench_start_sections` | `3befcc1f0f071a4d1df1372963b0951ac24e7993` | Rust reviewer accepted the positive folder control, independent order and child completion marker. |
+| `unit-start-order`, `bench-start-order` | `c36ae1eea90a90f50e5ab84f6dd51409fcf48d34` | Rust reviewer accepted the exact three-test count and single ignored benchmark with its verification marker. |
+
 ## Check Task Manager memory accounting
 
 Run `cargo run --locked -p winrust-bench -- run --case unit-memory-composition`

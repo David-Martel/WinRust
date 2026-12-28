@@ -38,6 +38,12 @@ pub(crate) fn reload() -> StartPrefs {
     prefs
 }
 
+/// Resolve actions with the last loaded layout, without checking the file on every lookup.
+pub(crate) fn group_by_initial() -> bool {
+    let cached = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(_, prefs)| prefs.group_by_initial);
+    cached.unwrap_or_else(|| current().group_by_initial)
+}
+
 pub(crate) fn generation() -> u64 { GENERATION.load(Relaxed) }
 
 /// The old topbar-only grid toggle now writes the shared typed preference. Returns true when it was persisted.

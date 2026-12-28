@@ -332,3 +332,123 @@ mod program_name_tests {
         assert_eq!(program(r"C:\Windows\System32\devmgmt.msc", None), "");
     }
 }
+
+#[test]
+fn an_open_folders_apps_stay_under_it_when_the_list_is_split_into_letters() {
+    use super::catalog::by_section;
+    // "Accessibility" is open: its apps follow their own names (M, N, W) but belong to its row
+    let names = ["Accessibility", "Magnify", "Narrator", "Windows Speech", "Calculator", "Notepad"];
+    let child = |i: usize| (1..=3).contains(&i);
+    let bucket = |i: usize| names[i][..1].to_string();
+    let mut v = vec![0, 1, 2, 3, 4, 5];
+    by_section(&mut v, |i| i == 0, child, bucket);
+    assert_eq!(v, [0, 1, 2, 3, 4, 5]);
+
+    // without the folder's row in front (a stale open name) an app keeps its own letter
+    let mut v = vec![1, 4];
+    by_section(&mut v, |_| false, child, bucket);
+    assert_eq!(v, [4, 1]);
+}
+
+#[test]
+fn displayed_letter_groups_are_contiguous_after_a_pinyin_sort_interleaves() {
+    use super::catalog::by_section;
+    use crate::start_index::profile_for;
+    let sorted = |locale: &str, keys: [&str; 4]| {
+        let mut v = vec![0, 1, 2, 3];
+        by_section(&mut v, |_| false, |_| false, |i| profile_for(locale).letter_bucket(keys[i]));
+        v
+    };
+    assert_eq!(sorted("zh-CN", ["Steam", "设", "Sage", "设置"]), [0, 1, 2, 3], "Chinese names share the S bucket with Latin S entries");
+    assert_eq!(sorted("ja-JP", ["Steam", "設定", "Sage", "設計"]), [0, 2, 1, 3], "Latin S stays one section, native 設 stays separate");
+}
+
+// Start's grid and list use layout::is_open_folder_child for both headings and indentation.
+// Simulate a catalog refresh with the old folder still open, without touching the live shell.
+#[test]
+fn row_parity_after_folder_shrinks() {
+    let mut app = AppEntry::new("Magnify".into(), wide("Magnify.lnk"), false);
+    app.group = Some("Tools".into());
+    let mut second = AppEntry::new("Narrator".into(), wide("Narrator.lnk"), false);
+    second.group = app.group.clone();
+    let mut full = vec![app.clone(), second];
+    loader::add_folders(&mut full);
+    assert_eq!(full.len(), 3);
+    assert!(layout::is_open_folder_child(&full[0], "Tools"));
+    let mut single = vec![app];
+    loader::add_folders(&mut single);
+    assert_eq!(single.len(), 1);
+    assert!(!layout::is_open_folder_child(&single[0], "Tools"));
+}
+
+// Verify app IDs before timing catalog::by_section. Equal labels must not swap launch targets.
+fn section_fixture(blocks: usize) -> Vec<usize> {
+    let profile = crate::start_index::profile_for("ja-JP");
+    let names = ["Tools", "Calculator", "Arc", "設定", "Arc", "ßeta", "Sage", "設計"];
+    let mut rows: Vec<_> = (0..blocks * names.len()).collect();
+    catalog::by_section(&mut rows, |i| i.is_multiple_of(8), |i| i % 8 == 1, |i| profile.letter_bucket(names[i % 8]));
+    rows
+}
+
+fn expected_rows(blocks: usize) -> Vec<usize> {
+    // A, S, SS, T with the expanded child, then the native Japanese heading.
+    let sections: &[&[usize]] = &[&[2, 4], &[6], &[5], &[0, 1], &[3, 7]];
+    sections.iter().flat_map(|offsets| {
+        (0..blocks).flat_map(move |n| offsets.iter().map(move |offset| n * 8 + offset))
+    }).collect()
+}
+
+#[test]
+fn row_parity_duplicate_names_and_unicode_headings() {
+    assert_eq!(section_fixture(2), expected_rows(2));
+}
+
+// Exercise start_layout and actions::launch's filtered() lookup together. A child test
+// isolates the shared catalog and reads default preferences without running the shell.
+#[test]
+fn row_parity_layout_and_action_lookup() -> std::io::Result<()> {
+    const CHILD: &str = "WINRUST_START_ORDER_TEST_CHILD";
+    if std::env::var_os(CHILD).is_none() {
+        let exe = std::env::current_exe()?;
+        let root = std::env::temp_dir().join(format!("wr-start-order-{}", std::process::id()));
+        std::fs::create_dir(&root)?;
+        let output = std::process::Command::new(exe)
+            .args(["--exact", "fly::start::start_tests::row_parity_layout_and_action_lookup", "--nocapture"])
+            .env(CHILD, "1").env("APPDATA", &root).env("LOCALAPPDATA", &root).env("PROGRAMDATA", &root)
+            .output();
+        std::fs::remove_dir(&root)?;
+        let output = output?;
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("verified Start action rows"));
+        return Ok(());
+    }
+    let mut apps = vec![AppEntry::new("Zulu".into(), wide("Zulu.lnk"), false)];
+    for name in ["Magnify", "Narrator"] {
+        let mut app = AppEntry::new(name.into(), wide(&format!("{name}.lnk")), false);
+        app.group = Some("Accessibility".into());
+        apps.push(app);
+    }
+    loader::add_folders(&mut apps);
+    *lock_apps() = apps;
+    APPS_GEN.fetch_add(1, Release);
+    for (open, expected) in [("", vec![3, 0]), ("Accessibility", vec![3, 1, 2, 0])] {
+        *lock_open_group() = open.into();
+        OPEN_GROUP_GEN.set(OPEN_GROUP_GEN.get().wrapping_add(1));
+        assert_eq!(start_layout(560).filtered, expected);
+        assert_eq!(filtered(), expected);
+    }
+    println!("verified Start action rows");
+    Ok(())
+}
+
+#[test]
+#[ignore = "synthetic Start catalog CPU benchmark"]
+fn bench_start_sections() {
+    let expected = expected_rows(512);
+    assert_eq!(section_fixture(512), expected);
+    let start = std::time::Instant::now();
+    for _ in 0..128 {
+        assert_eq!(std::hint::black_box(section_fixture(512)), expected);
+    }
+    println!("BENCH Start verified 128 x 4096 rows in {:?}", start.elapsed());
+}

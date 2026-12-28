@@ -123,6 +123,24 @@ pub(in crate::fly) fn grouped(keys: &[(Option<&str>, Option<&str>)], first: Vec<
     v
 }
 
+/// Orders the list by the letter each row is shown under (stable). The open folder's apps stay under their folder: they
+/// take its letter, not their own. `open_row`: the open folder's row; `in_open`: an app listed in that folder.
+pub(super) fn by_section(v: &mut [usize], open_row: impl Fn(usize) -> bool, in_open: impl Fn(usize) -> bool, bucket: impl Fn(usize) -> String) {
+    let mut folder: Option<String> = None;
+    let mut keyed = Vec::with_capacity(v.len());
+    for &i in v.iter() {
+        if let Some(key) = &folder && in_open(i) {
+            keyed.push((key.clone(), i));
+            continue;
+        }
+        let key = bucket(i);
+        folder = open_row(i).then(|| key.clone());
+        keyed.push((key, i));
+    }
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    v.iter_mut().zip(keyed).for_each(|(slot, (_, i))| *slot = i);
+}
+
 /// The .exe an entry starts, for the search by a program's file name: the Apps folder id of a desktop program, or what a
 /// shortcut without arguments opens. With arguments it is something else (a Visual Studio prompt is cmd.exe too), and so
 /// is most of what Windows' own hosts open.
