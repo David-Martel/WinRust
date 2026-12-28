@@ -1,2 +1,11 @@
 [build]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# Keep full local symbols for WinRust. Avoid emitting PDB data for registry dependencies.
+[profile.dev.package."*"]
+debug = false
+
+# Release optimizations with source locations for CPU profiles (cargo test --profile bench).
+[profile.bench]
+debug = "line-tables-only"
+strip = "none"
