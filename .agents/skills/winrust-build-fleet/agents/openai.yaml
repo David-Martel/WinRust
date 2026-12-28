@@ -1,0 +1,7 @@
+interface:
+  display_name: "WinRust Build & Fleet"
+  short_description: "Build, check, and package WinRust with fleet caching"
+  default_prompt: "Use $winrust-build-fleet to build and verify WinRust packages and lockfile parity."
+
+policy:
+  allow_implicit_invocation: true

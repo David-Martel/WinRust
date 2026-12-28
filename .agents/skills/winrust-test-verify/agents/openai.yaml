@@ -1,0 +1,7 @@
+interface:
+  display_name: "WinRust Test & Verify"
+  short_description: "Write falsifiable tests and run WinRust verification gates"
+  default_prompt: "Use $winrust-test-verify to write selector-documented tests and verify this branch."
+
+policy:
+  allow_implicit_invocation: true
