@@ -28,12 +28,19 @@ pub(super) fn render_doctor_md(host: &HostProfile, meta: &RunMetadata) -> String
         .map(|(k, v)| format!("`{k}`={}", if *v { "ok" } else { "missing" }))
         .collect::<Vec<_>>()
         .join(", ");
+    let sccache_line = meta.sccache_stats.as_ref().map_or_else(
+        || format!("{}", meta.sccache_active),
+        |s| format!("{} (v={}, hits={}, misses={}, errors={})",
+            meta.sccache_active,
+            s.version.as_deref().unwrap_or("?"),
+            fmt_opt_u64(s.cache_hits), fmt_opt_u64(s.cache_misses), fmt_opt_u64(s.cache_errors)),
+    );
     tf!(
         "## Профиль хоста\n\n| Метрика | Значение |\n|---|---|\n| Логические ЦП | {} |\n| ОЗУ (доступно / всего) | {} / {} MiB |\n| Сборка Windows | {} |\n| Диск репозитория | {} ({}) |\n| Лимит воркеров диска | {} |\n| Ревизия Git | `{}` |\n| Rustc | `{}` ({}) |\n| sccache активен | {} |\n| Инструменты | {} |\n",
         "## Host Profile\n\n| Metric | Value |\n|---|---|\n| Logical CPUs | {} |\n| RAM (avail / total) | {} / {} MiB |\n| Windows build | {} |\n| Checkout drive | {} ({}) |\n| Media worker cap | {} |\n| Git rev | `{}` |\n| Rustc | `{}` ({}) |\n| sccache active | {} |\n| Tools | {} |\n",
         host.cpus, host.avail_ram_mib, host.total_ram_mib, host.windows_build,
         host.drive.map_or_else(|| t!("неизвестно", "unknown").into(), |c| format!("{c}:")),
-        host.media_kind, host.media_workers, meta.git_rev, meta.rustc_version, meta.arch, meta.sccache_active, tools_line
+        host.media_kind, host.media_workers, meta.git_rev, meta.rustc_version, meta.arch, sccache_line, tools_line
     )
 }
 
@@ -132,6 +139,10 @@ pub(super) fn render_run_compact_llm(host: &HostProfile, meta: &RunMetadata, res
             if let Some(c) = p.total_copies { s.push_str(&format!(" total_copies={c}")); }
             if let Some(tb) = p.text_bytes { s.push_str(&format!(" text_bytes={tb}")); }
             if let Some(lp) = p.coverage_line_pct { s.push_str(&format!(" line_cov={lp:.2}%")); }
+            if let Some(med) = p.median_ms { s.push_str(&format!(" hf_median_ms={med:.2}")); }
+            if let Some(sd) = p.stddev_ms { s.push_str(&format!(" hf_stddev_ms={sd:.2}")); }
+            if let Some(pr) = p.pruned_target_dir { s.push_str(&format!(" pruned_target={pr}")); }
+            if let Some(sz) = p.artifact_size_bytes { s.push_str(&format!(" artifact_bytes={sz}")); }
             if let Some(msg) = p.message.as_deref() { s.push_str(&format!(" msg=\"{msg}\"")); }
             s.push('\n');
             for h in p.hotspots.iter().take(5) {

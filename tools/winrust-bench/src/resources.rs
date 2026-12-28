@@ -1,5 +1,6 @@
-//! Host resource probe, tool availability, reproducibility metadata, and concurrency planner.
-use crate::catalog::Lane;
+//! Host resource probe, tool availability, sccache stats, reproducibility metadata, and concurrency planner.
+use crate::{catalog::Lane, telemetry};
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     env,
@@ -10,14 +11,9 @@ use winrust_common::storage::{MediaKind, cached_volume_profile, drive_letter_for
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 const PROBED_TOOLS: &[&str] = &[
-    "samply",
-    "cargo-nextest",
-    "cargo-llvm-lines",
-    "cargo-llvm-cov",
-    "cargo-bloat",
-    "hyperfine",
-    "wpr",
-    "llvm-size",
+    "samply", "cargo-nextest", "cargo-llvm-lines", "cargo-llvm-cov", "cargo-bloat",
+    "cargo-flamegraph", "cargo-audit", "cargo-deny", "cargo-show-asm", "cargo-machete",
+    "cargo-geiger", "cargo-udeps", "cargo-semver-checks", "hyperfine", "wpr", "xperf", "llvm-size",
 ];
 
 #[derive(Clone, Debug)]
@@ -30,6 +26,16 @@ pub struct HostProfile {
     pub media_kind: String,
     pub media_workers: usize,
     pub tools: BTreeMap<String, bool>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SccacheStats {
+    pub version: Option<String>,
+    pub cache_location: Option<String>,
+    pub compile_requests: Option<u64>,
+    pub cache_hits: Option<u64>,
+    pub cache_misses: Option<u64>,
+    pub cache_errors: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -52,6 +58,7 @@ pub struct RunMetadata {
     pub rustc_version: String,
     pub arch: &'static str,
     pub sccache_active: bool,
+    pub sccache_stats: Option<SccacheStats>,
     pub harness_cpu_ms: Option<f64>,
     pub repro: ReproContext,
 }
@@ -84,29 +91,46 @@ fn probe_tools() -> BTreeMap<String, bool> {
     PROBED_TOOLS.iter().map(|&t| (t.to_owned(), find_tool_in_path(t))).collect()
 }
 
+pub(crate) fn parse_sccache_stats(raw: &str) -> Option<SccacheStats> {
+    let v: Value = serde_json::from_str(raw).ok()?;
+    let sum_counts = |ptr: &str| -> Option<u64> {
+        let obj = v.pointer(ptr)?.as_object()?;
+        Some(obj.values().filter_map(Value::as_u64).sum())
+    };
+    Some(SccacheStats {
+        version: v.get("version").and_then(Value::as_str).map(str::to_owned),
+        cache_location: v.get("cache_location").and_then(Value::as_str).map(str::to_owned),
+        compile_requests: v.pointer("/stats/compile_requests").and_then(Value::as_u64),
+        cache_hits: sum_counts("/stats/cache_hits/counts"),
+        cache_misses: sum_counts("/stats/cache_misses/counts"),
+        cache_errors: sum_counts("/stats/cache_errors/counts"),
+    })
+}
+
+fn probe_sccache_stats(cwd: &Path) -> Option<SccacheStats> {
+    if !find_tool_in_path("sccache") { return None; }
+    let args = vec!["--show-stats".into(), "--stats-format".into(), "json".into()];
+    let sample = telemetry::run_once_with_limit("sccache", &args, cwd, 5, &[], 256 * 1024).ok()?;
+    (sample.exit_code == Some(0)).then(|| parse_sccache_stats(&sample.stdout)).flatten()
+}
+
 fn first_line(program: &str, args: &[&str], cwd: &Path) -> String {
-    Command::new(program)
-        .args(args)
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
+    Command::new(program).args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .output().ok().filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).lines().next().unwrap_or("").trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "unknown".into())
+        .filter(|s| !s.is_empty()).unwrap_or_else(|| "unknown".into())
 }
 
 pub fn probe_metadata(repo_root: &Path, harness_cpu_ms: Option<f64>, repro: ReproContext) -> RunMetadata {
     let rustc_bin = env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     let sccache_active = env::var("RUSTC_WRAPPER").is_ok_and(|w| w.to_ascii_lowercase().contains("sccache"));
+    let sccache_stats = probe_sccache_stats(repo_root);
     RunMetadata {
         git_rev: first_line("git", &["rev-parse", "--short=12", "HEAD"], repo_root),
         rustc_version: first_line(&rustc_bin, &["-V"], repo_root),
         arch: env::consts::ARCH,
         sccache_active,
+        sccache_stats,
         harness_cpu_ms,
         repro,
     }
@@ -117,21 +141,9 @@ pub fn probe_host(repo_root: &Path) -> HostProfile {
     let (total_ram_mib, avail_ram_mib) = memory_mib();
     let windows_build = winrust_common::windows_build();
     let drive = drive_letter_for_path(repo_root);
-    let media = match drive {
-        Some(letter) => cached_volume_profile(letter).media,
-        None => MediaKind::UnknownConservative,
-    };
+    let media = match drive { Some(letter) => cached_volume_profile(letter).media, None => MediaKind::UnknownConservative };
     let media_workers = media.recommended_workers(cpus);
-    HostProfile {
-        cpus,
-        total_ram_mib,
-        avail_ram_mib,
-        windows_build,
-        drive,
-        media_kind: media_label(media).to_owned(),
-        media_workers,
-        tools: probe_tools(),
-    }
+    HostProfile { cpus, total_ram_mib, avail_ram_mib, windows_build, drive, media_kind: media_label(media).to_owned(), media_workers, tools: probe_tools() }
 }
 
 /// Computes safe worker concurrency for a lane from host resources.
@@ -141,10 +153,7 @@ pub fn plan_concurrency(host: &HostProfile, lane: Lane, max_jobs: Option<usize>)
     let ram_gib = (host.avail_ram_mib / 1024) as usize;
     let ram_cap = (ram_gib / 2).max(1);
     let base = host.cpus.max(1).min(ram_cap).min(host.media_workers.max(1));
-    match max_jobs {
-        Some(cap) => base.min(cap.max(1)),
-        None => base,
-    }
+    match max_jobs { Some(cap) => base.min(cap.max(1)), None => base }
 }
 
 #[cfg(test)]
@@ -152,16 +161,7 @@ mod tests {
     use super::*;
 
     fn host(cpus: usize, avail_ram_mib: u64, media_workers: usize) -> HostProfile {
-        HostProfile {
-            cpus,
-            total_ram_mib: 32 * 1024,
-            avail_ram_mib,
-            windows_build: 26200,
-            drive: Some('T'),
-            media_kind: "nvme".into(),
-            media_workers,
-            tools: BTreeMap::new(),
-        }
+        HostProfile { cpus, total_ram_mib: 32 * 1024, avail_ram_mib, windows_build: 26200, drive: Some('T'), media_kind: "nvme".into(), media_workers, tools: BTreeMap::new() }
     }
 
     // Protects exclusive lanes from parallel contention and caps parallel lanes by RAM/media/CPU.
@@ -180,12 +180,19 @@ mod tests {
         assert_eq!(plan_concurrency(&host(16, 24 * 1024, 1), Lane::Unit, None), 1);
     }
 
-    // Protects PATH tool detection against false positives on nonexistent binaries.
-    // Detects returning true unconditionally when probing profiler tools.
+    // Protects PATH tool detection and sccache JSON stats extraction.
+    // Detects false positives on absent binaries or broken sccache count summing.
     // Needs: none. Breadcrumb: tools/winrust-bench/src/resources.rs.
     #[test]
-    fn find_tool_in_path_distinguishes_present_and_absent_tools() {
+    fn finds_tools_and_parses_sccache_stats_json() {
         assert!(!find_tool_in_path("winrust-definitely-nonexistent-profiler-xyz"));
         assert!(find_tool_in_path("cmd"));
+        let raw = r#"{"version":"0.22.0","cache_location":"Multi-level (2 levels)","stats":{"compile_requests":12,"cache_hits":{"counts":{"Rust":7,"C":2}},"cache_misses":{"counts":{"Rust":3}},"cache_errors":{"counts":{}}}}"#;
+        let s = parse_sccache_stats(raw).expect("sccache stats");
+        assert_eq!(s.version.as_deref(), Some("0.22.0"));
+        assert_eq!(s.compile_requests, Some(12));
+        assert_eq!(s.cache_hits, Some(9));
+        assert_eq!(s.cache_misses, Some(3));
+        assert_eq!(s.cache_errors, Some(0));
     }
 }

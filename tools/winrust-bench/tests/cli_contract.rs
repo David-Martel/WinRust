@@ -340,3 +340,79 @@ fn phase2_controls_templates_baseline_guard_redaction_and_compat() {
         assert!(out.is_empty());
     }
 }
+
+// Protects Phase 3 hyperfine quoting/stubbed integration, missing-tool fallback, and doctor probes.
+// Detects lossy backslash/apostrophe escaping or failing when hyperfine is absent from PATH.
+// Needs: temp dir. Breadcrumb: tools/winrust-bench/src/profiler/extra.rs.
+#[test]
+fn phase3_hyperfine_and_doctor_tool_probes_work() {
+    let tmp = TempDir::new("phase3");
+    let (dc, dout, derr) = run_cli(&["doctor", "--format", "json"]);
+    assert_eq!(dc, 0, "stderr: {derr}");
+    let dv: Value = serde_json::from_str(&dout).unwrap();
+    assert!(dv["host"]["tools"]["cargo-flamegraph"].is_boolean());
+    assert!(dv["host"]["tools"]["cargo-audit"].is_boolean());
+    assert!(dv["host"]["tools"]["cargo-deny"].is_boolean());
+
+    let stub_dir = tmp.0.join("stub-bin");
+    fs::create_dir_all(&stub_dir).unwrap();
+    let stub_src = stub_dir.join("hyperfine_stub.rs");
+    let stub_exe = stub_dir.join("hyperfine.exe");
+    fs::write(
+        &stub_src,
+        r#"use std::{env, fs};
+fn json_str(s: &str) -> String { format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")) }
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let out = args.windows(2).find(|w| w[0] == "--export-json").map(|w| &w[1]).expect("--export-json");
+    let cmd = args.last().cloned().unwrap_or_default();
+    let body = format!("{{\"results\":[{{\"command\":{},\"mean\":0.042,\"stddev\":0.002,\"median\":0.041,\"min\":0.040,\"max\":0.045,\"user\":0.020,\"system\":0.005}}]}}", json_str(&cmd));
+    fs::write(out, body).unwrap();
+}"#,
+    ).unwrap();
+    let mut rc = Command::new("rustc");
+    rc.args(["--edition=2021", "-O", &stub_src.to_string_lossy(), "-o", &stub_exe.to_string_lossy()]);
+    if let Some(vc) = std::env::var_os("VCToolsInstallDir") {
+        let host = if cfg!(target_arch = "aarch64") { r"bin\Hostarm64\arm64\link.exe" } else { r"bin\HostX64\x64\link.exe" };
+        let linker = std::path::PathBuf::from(vc).join(host);
+        if linker.is_file() { rc.arg("-C").arg(format!("linker={}", linker.display())); }
+    }
+    let rustc = rc.output().expect("compile test-only hyperfine stub");
+    assert!(rustc.status.success(), "stub rustc failed: {}", String::from_utf8_lossy(&rustc.stderr));
+    let cat = tmp.0.join("hf.json");
+    fs::write(
+        &cat,
+        r#"{"schema":"winrust.catalog.v1","targets":[{"id":"t","component":"c","windows_target":"w","parity":"partial"}],"cases":[{"id":"hf-quote","target_id":"t","lane":"bench","tier":"fast","description":"quote test","program":"SELF","args":["--version","foo\\bar","don't"],"cwd":".","timeout_secs":15,"requires_admin":false,"requires_live_vm":false}]}"#,
+    ).unwrap();
+    let out = Command::new(bin())
+        .env("PATH", &stub_dir)
+        .args([
+            "run", "--catalog", &cat.to_string_lossy(), "--allow-custom-catalog",
+            "--iterations", "2", "--warmup", "1",
+            "--profile", "hyperfine", "--profile-dir", &tmp.0.to_string_lossy(), "--format", "json",
+        ]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let hv: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let prof = &hv["results"][0]["profile"];
+    assert_eq!(prof["mode"], "hyperfine");
+    assert_eq!(prof["status"], "PASS");
+    assert!(prof["median_ms"].as_f64().is_some_and(|m| m > 40.0));
+    let art = fs::read_to_string(prof["artifact_path"].as_str().unwrap()).unwrap();
+    let art_v: Value = serde_json::from_str(&art).unwrap();
+    let cmd = art_v["results"][0]["command"].as_str().unwrap();
+    assert!(cmd.contains(r"'foo\bar'"), "backslash lost: {cmd}");
+    assert!(cmd.contains("'don'\\''t'"), "apostrophe escaping lost: {cmd}");
+
+    // Empty PATH must degrade hyperfine cleanly to UNSUPPORTED.
+    let empty_dir = tmp.0.join("empty-bin");
+    fs::create_dir_all(&empty_dir).unwrap();
+    let miss = Command::new(bin())
+        .env("PATH", &empty_dir)
+        .args([
+            "run", "--case", "self-probe", "--iterations", "1",
+            "--profile", "hyperfine", "--profile-dir", &tmp.0.to_string_lossy(), "--format", "json",
+        ]).output().unwrap();
+    assert_eq!(miss.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&miss.stderr));
+    let mv: Value = serde_json::from_slice(&miss.stdout).unwrap();
+    assert_eq!(mv["results"][0]["profile"]["status"], "UNSUPPORTED");
+}

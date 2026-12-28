@@ -85,8 +85,15 @@ Opt-in profiler modes (`--profile <mode>`, artifacts saved under `--profile-dir`
 | `samply` | `samply record --save-only --cswitch-markers --unstable-presymbolicate` | Trace `.json.gz`, `.syms.json` sidecar, matching `.pdb` path & SHA-256, binary SHA-256 |
 | `llvm-lines` | `cargo llvm-lines --locked` (`CARGO_RAW=1`) | Total LLVM IR lines/copies and top 10 monomorphization hotspots |
 | `bloat` | `cargo bloat --locked --message-format json -n 15` (`CARGO_RAW=1`) | File size, `.text` size, and top 10 largest functions |
-| `timings` | `cargo build --locked --timings --target-dir <dir>` | HTML compile timing report path and build wall time |
+| `timings` | `cargo build --locked --timings --target-dir <dir>/target-scratch` | Copies `cargo-timing.html` to run dir, records `artifact_size_bytes` and `pruned_target_dir`, deletes `target-scratch` unless `--profile-keep-target` |
 | `llvm-cov` | `cargo llvm-cov --locked --json --summary-only` | Line, region, and function coverage percentages |
+| `hyperfine` | `hyperfine --shell=none --warmup <W> --runs <N> --export-json` | Mean, stddev, median, min, max, user, system ms and JSON artifact path |
+| `flamegraph` | `cargo flamegraph --output <run_dir>/<case>.svg` | SVG flamegraph path & size for `SELF` or prebuilt `target_kind: "test"` targets with exact `cwd` and `-- <argv>` (`UNSUPPORTED` for prebuilt `bin` unit-test harnesses, raw commands, or missing/ETW-blocked tools) |
+| `wpr-cpu` | `wpr -start CPU` / `-stop <run_dir>/<case>.etl` | Opt-in serialized ETW CPU trace with unique instance name requiring start, target exit/expectations, stop, and non-empty ETL (`UNSUPPORTED` when unelevated; cancels and surfaces cleanup errors on failure) |
+
+Every profiler invocation writes into a unique per-run subdirectory (`<profile_dir>/<case>-run-<ts>-<pid>-<seq>`). Prior traces, `.syms.json` sidecars, and timing reports are never deleted; cross-run pruning is intentionally disabled pending explicit ownership markers.
+
+`doctor` also probes `sccache --show-stats --stats-format json` (`metadata.sccache_stats`) and reports expanded tool availability (`cargo-flamegraph`, `cargo-audit`, `cargo-deny`, `cargo-show-asm`, `cargo-machete`, `cargo-geiger`, `cargo-udeps`, `cargo-semver-checks`, `xperf`). When `dhat:` allocation summary lines appear in test output, `result.heap_stats` captures `total_bytes`, `total_blocks`, `tgmax_bytes`, and `tend_bytes`.
 
 If a profiler binary is missing or ETW access is denied, the harness reports `UNSUPPORTED` by default or `FAIL` when `--require-profile-tools` is set.
 

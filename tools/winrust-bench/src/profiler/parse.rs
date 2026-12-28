@@ -1,6 +1,18 @@
-//! Parsers for `cargo llvm-lines`, `cargo bloat --message-format json`, and `cargo llvm-cov --json`.
+//! Parsers for `cargo llvm-lines`, `cargo bloat --message-format json`, `cargo llvm-cov --json`,
+//! and `hyperfine --export-json`.
 use super::ProfileHotspot;
 use serde_json::Value;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct HyperfineStats {
+    pub mean_ms: f64,
+    pub stddev_ms: Option<f64>,
+    pub median_ms: f64,
+    pub min_ms: f64,
+    pub max_ms: f64,
+    pub user_ms: Option<f64>,
+    pub system_ms: Option<f64>,
+}
 
 /// Parses `(total_lines, total_copies, top_hotspots)` from `cargo llvm-lines` stdout.
 /// Safely skips any wrapper header lines emitted before the table.
@@ -65,6 +77,22 @@ pub fn parse_llvm_cov_summary(stdout: &str) -> (Option<f64>, Option<f64>, Option
     (pct("lines"), pct("regions"), pct("functions"))
 }
 
+/// Parses the first result entry from `hyperfine --export-json`, converting seconds to ms.
+pub fn parse_hyperfine_json(raw: &str) -> Option<HyperfineStats> {
+    let v: Value = serde_json::from_str(raw).ok()?;
+    let r = v.get("results")?.as_array()?.first()?;
+    let sec_to_ms = |k: &str| r.get(k).and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0).map(|n| n * 1000.0);
+    Some(HyperfineStats {
+        mean_ms: sec_to_ms("mean")?,
+        stddev_ms: sec_to_ms("stddev"),
+        median_ms: sec_to_ms("median")?,
+        min_ms: sec_to_ms("min")?,
+        max_ms: sec_to_ms("max")?,
+        user_ms: sec_to_ms("user"),
+        system_ms: sec_to_ms("system"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,11 +133,27 @@ mod tests {
 
         let cov = "prefix\n{\"data\":[{\"totals\":{\"lines\":{\"percent\":72.5},\"regions\":{\"percent\":68.0},\"functions\":{\"percent\":80.25}}}]}";
         assert_eq!(parse_llvm_cov_summary(cov), (Some(72.5), Some(68.0), Some(80.25)));
-        // Reversed braces must not panic.
         assert_eq!(parse_llvm_cov_summary("} noise {"), (None, None, None));
         assert_eq!(parse_llvm_cov_summary("not json"), (None, None, None));
-        // Out-of-range percentages must be rejected.
         let bad_pct = "{\"data\":[{\"totals\":{\"lines\":{\"percent\":150.0},\"regions\":{\"percent\":-5.0},\"functions\":{\"percent\":99.5}}}]}";
         assert_eq!(parse_llvm_cov_summary(bad_pct), (None, None, Some(99.5)));
+    }
+
+    // Protects hyperfine JSON export parsing and seconds-to-milliseconds conversion.
+    // Detects unit mismatch (reporting seconds as ms) or accepting negative/missing fields.
+    // Needs: none. Breadcrumb: tools/winrust-bench/src/profiler/parse.rs.
+    #[test]
+    fn parses_hyperfine_json_in_milliseconds() {
+        let hf = r#"{"results":[{"command":"probe","mean":0.132,"stddev":0.004,"median":0.131,"user":0.01,"system":0.02,"min":0.128,"max":0.140}]}"#;
+        let s = parse_hyperfine_json(hf).expect("valid hyperfine json");
+        assert!((s.mean_ms - 132.0).abs() < 1e-6);
+        assert!((s.median_ms - 131.0).abs() < 1e-6);
+        assert!((s.min_ms - 128.0).abs() < 1e-6);
+        assert!((s.max_ms - 140.0).abs() < 1e-6);
+        assert!((s.stddev_ms.unwrap() - 4.0).abs() < 1e-6);
+        assert!((s.user_ms.unwrap() - 10.0).abs() < 1e-6);
+        assert!((s.system_ms.unwrap() - 20.0).abs() < 1e-6);
+        assert!(parse_hyperfine_json("{}").is_none());
+        assert!(parse_hyperfine_json(r#"{"results":[{"mean":-1.0,"median":1.0,"min":1.0,"max":1.0}]}"#).is_none());
     }
 }

@@ -1,11 +1,11 @@
 //! Parallel/exclusive lane scheduler, Cargo JSON prebuilder, controls, and profiler orchestration.
-mod checks;
+pub(crate) mod checks;
 
 use crate::{
     catalog::{CaseEntry, Catalog, FixtureInfo},
     pe,
     prebuild,
-    profiler::{self, ProfileMode, ProfileReport},
+    profiler::{self, ProfileMode, ProfileOptions, ProfileReport},
     resources::{HostProfile, find_tool_in_path, plan_concurrency},
     stats::{LatencyStats, latency_stats, median_f64, median_opt_f64, median_opt_u32, median_opt_u64},
     telemetry::{ExecControls, Sample, run_once_controlled},
@@ -81,6 +81,7 @@ pub struct CaseResult {
     pub binary_bytes: Option<u64>,
     pub binary_sha256: Option<String>,
     pub pe_sections: Option<BTreeMap<String, u64>>,
+    pub heap_stats: Option<BTreeMap<String, u64>>,
     pub profile: Option<ProfileReport>,
     pub fixture: Option<FixtureInfo>,
     pub budget_violations: Vec<String>,
@@ -88,20 +89,11 @@ pub struct CaseResult {
 
 #[derive(Clone, Debug)]
 pub struct RunOptions {
-    pub iterations: usize,
-    pub warmup: usize,
-    pub allow_live_vm: bool,
-    pub dry_run: bool,
-    pub max_jobs: Option<usize>,
-    pub cooldown_ms: u64,
-    pub affinity_mask: Option<usize>,
-    pub priority_class: Option<u32>,
-    pub timeout_scale: f64,
-    pub prebuild_timeout_secs: u64,
-    pub fail_fast: bool,
-    pub runner_mode: RunnerMode,
-    pub profile_mode: ProfileMode,
-    pub profile_dir: PathBuf,
+    pub iterations: usize, pub warmup: usize, pub allow_live_vm: bool, pub dry_run: bool,
+    pub max_jobs: Option<usize>, pub cooldown_ms: u64, pub affinity_mask: Option<usize>,
+    pub priority_class: Option<u32>, pub timeout_scale: f64, pub prebuild_timeout_secs: u64,
+    pub fail_fast: bool, pub runner_mode: RunnerMode, pub profile_mode: ProfileMode,
+    pub profile_dir: PathBuf, pub profile_keep_target: bool,
     pub require_profile_tools: bool,
 }
 
@@ -134,7 +126,7 @@ fn empty_result(case: &CaseEntry, status: &'static str, reason: String, opts: &R
         peak_working_set_kib: None, peak_pagefile_kib: None, private_bytes_kib: None, page_faults: None,
         read_ops: None, write_ops: None, read_bytes: None, write_bytes: None,
         handles: None, gdi_objects: None, user_objects: None, tests_passed: None,
-        binary_bytes: None, binary_sha256: None, pe_sections: None, profile: None,
+        binary_bytes: None, binary_sha256: None, pe_sections: None, heap_stats: None, profile: None,
         fixture: case.fixture.clone(), budget_violations: Vec::new(),
     }
 }
@@ -183,6 +175,7 @@ fn execute_case(case: &CaseEntry, catalog: &Catalog, repo_root: &Path, opts: &Ru
     let count = opts.iterations.max(1);
     let mut samples: Vec<Sample> = Vec::with_capacity(count);
     let mut inner_acc: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+    let mut last_heap_stats: Option<BTreeMap<String, u64>> = None;
     let mut last_tests_passed: Option<u64> = None;
     let mut failure: Option<String> = None;
     for i in 0..count {
@@ -199,6 +192,8 @@ fn execute_case(case: &CaseEntry, catalog: &Catalog, repo_root: &Path, opts: &Ru
                         Ok(n) => {
                             last_tests_passed = n.or(last_tests_passed);
                             for (k, v) in prebuild::parse_inner_timings(&combined) { inner_acc.entry(k).or_default().push(v); }
+                            let dhat = prebuild::parse_dhat_summary(&combined);
+                            if !dhat.is_empty() { last_heap_stats = Some(dhat); }
                         }
                         Err(msg) => failure = Some(format!("iteration {i}: {msg}")),
                     }
@@ -209,8 +204,14 @@ fn execute_case(case: &CaseEntry, catalog: &Catalog, repo_root: &Path, opts: &Ru
             Err(e) => return empty_result(case, "FAIL", format!("spawn failed: {e}"), opts),
         }
     }
+    let prof_opts = ProfileOptions {
+        keep_target: opts.profile_keep_target,
+        iterations: count,
+        warmup: opts.warmup,
+        require_tools: opts.require_profile_tools,
+    };
     let profile = failure.is_none().then(|| {
-        profiler::run_profile(opts.profile_mode, case, &prog, &args, &opts.profile_dir, repo_root, prebuild_timeout, job_cap, opts.require_profile_tools)
+        profiler::run_profile(opts.profile_mode, case, &prog, &args, &opts.profile_dir, repo_root, prebuild_timeout, job_cap, prof_opts)
     }).flatten();
     let wall = latency_stats(&samples.iter().map(|s| s.wall_ms).collect::<Vec<_>>());
     let inner_ms = inner_acc.into_iter().map(|(k, vs)| (k, median_f64(vs))).collect();
@@ -251,13 +252,17 @@ fn execute_case(case: &CaseEntry, catalog: &Catalog, repo_root: &Path, opts: &Ru
         read_ops: median_opt_u64(samples.iter().map(|s| s.read_ops)), write_ops: median_opt_u64(samples.iter().map(|s| s.write_ops)),
         read_bytes: median_opt_u64(samples.iter().map(|s| s.read_bytes)), write_bytes: median_opt_u64(samples.iter().map(|s| s.write_bytes)),
         handles, gdi_objects: median_opt_u32(samples.iter().map(|s| s.gdi_objects)), user_objects: median_opt_u32(samples.iter().map(|s| s.user_objects)),
-        tests_passed: last_tests_passed, binary_bytes, binary_sha256, pe_sections, profile,
+        tests_passed: last_tests_passed, binary_bytes, binary_sha256, pe_sections, heap_stats: last_heap_stats, profile,
         fixture: case.fixture.clone(), budget_violations,
     }
 }
 
+fn should_serialize_case(case: &CaseEntry, profile_mode: ProfileMode) -> bool {
+    profile_mode == ProfileMode::WprCpu || case.lane.is_exclusive()
+}
+
 pub fn run_cases(cases: &[&CaseEntry], catalog: &Catalog, host: &HostProfile, repo_root: &Path, opts: &RunOptions) -> Vec<CaseResult> {
-    let (exclusive, parallel): (Vec<&CaseEntry>, Vec<&CaseEntry>) = cases.iter().copied().partition(|c| c.lane.is_exclusive());
+    let (exclusive, parallel): (Vec<&CaseEntry>, Vec<&CaseEntry>) = cases.iter().copied().partition(|c| should_serialize_case(c, opts.profile_mode));
     let mut results = Vec::with_capacity(cases.len());
     let stop = Arc::new(AtomicBool::new(false));
     if !parallel.is_empty() {
@@ -289,4 +294,25 @@ pub fn run_cases(cases: &[&CaseEntry], catalog: &Catalog, host: &HostProfile, re
         results.push(res);
     }
     results
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::{ExpectSpec, Lane};
+
+    #[test]
+    fn wpr_cpu_serializes_unit_cases() {
+        let mk = |id: &str, lane: Lane| CaseEntry {
+            id: id.into(), target_id: "t".into(), lane, tier: "fast".into(),
+            description: "d".into(), program: "SELF".into(), args: vec![], cwd: ".".into(),
+            timeout_secs: 5, requires_admin: false, requires_live_vm: false,
+            artifact: None, prebuild: None, expect: ExpectSpec::default(), fixture: None,
+        };
+        let u1 = mk("u1", Lane::Unit);
+        let u2 = mk("u2", Lane::Unit);
+        assert!(!should_serialize_case(&u1, ProfileMode::None));
+        assert!(should_serialize_case(&u1, ProfileMode::WprCpu));
+        assert!(should_serialize_case(&u2, ProfileMode::WprCpu));
+    }
 }
