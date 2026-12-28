@@ -1,20 +1,20 @@
 # WinRust Test, Benchmark, Profiling, and Telemetry Suite
 
-This document specifies the architecture, execution lanes, telemetry schema (`winrust.harness.v1`), replacement-target parity matrix, and expansion rules for [`tools/winrust-bench`](../../tools/winrust-bench/Cargo.toml).
+This document specifies the architecture, execution lanes, telemetry schema (`winrust.harness.v1`), profiler integrations, output templates, CLI controls, replacement-target parity matrix, and expansion rules for [`tools/winrust-bench`](../../tools/winrust-bench/Cargo.toml).
 
-The harness is a standalone Rust crate inside the main workspace. It is not listed in [`payload.txt`](../../payload.txt) and never ships inside `plugin-launcher.exe`. It adds zero new registry dependencies beyond `winrust-common`, `serde_json`, and `windows-sys`, preserving `sha2` and `zip` version parity with [`plugins/rust-search/Cargo.lock`](../../plugins/rust-search/Cargo.lock).
+The harness is a standalone Rust crate inside the main workspace. It is not listed in [`payload.txt`](../../payload.txt) and never ships inside `plugin-launcher.exe`. It depends only on `winrust-common`, `serde_json`, `sha2` (already pinned in `Cargo.lock`), and `windows-sys`, preserving `sha2` and `zip` version parity with [`plugins/rust-search/Cargo.lock`](../../plugins/rust-search/Cargo.lock).
 
 ## 1. Testing Pyramid and Execution Lanes
 
-Every test or benchmark case in [`tools/winrust-bench/targets.json`](../../tools/winrust-bench/targets.json) declares one execution lane and explicit `requires_admin`, `requires_live_vm`, and positive `timeout_secs` fields. Catalog parsing fails closed on missing gates, `e2e-vm` cases with `requires_live_vm: false`, non-string `args`, empty `cwd`, or unknown object keys.
+Every case in [`tools/winrust-bench/targets.json`](../../tools/winrust-bench/targets.json) declares one execution lane plus explicit `requires_admin`, `requires_live_vm`, and positive `timeout_secs` fields. Catalog parsing (`catalog/parse.rs`) fails closed on missing gates, `e2e-vm` cases with `requires_live_vm: false`, non-string `args`, empty `cwd`, or unknown keys.
 
 | Lane | Execution mode | Safety gate | Purpose |
 |---|---|---|---|
 | `unit` | Parallel (`min(cpus, avail_ram_gib / 2, media_workers)`) | Safe on any host | Pure logic, parser, layout, and contract tests across both locked Cargo roots |
 | `functional` | Parallel (bounded same as `unit`) | Safe on any host | Standalone package feature checks, CLI contracts, and synthetic temp-dir round trips |
-| `bench` | Exclusive (1 worker) | Safe on any host | Prebuilt direct-binary latency, throughput, RAM, I/O, and binary-size measurements with warm-up discard |
-| `differential` | Exclusive (1 worker) | Safe on any host | Output parity and speedup vs. reference baselines on deterministic synthetic fixtures |
-| `e2e-isolated` | Exclusive (1 worker) | Private desktop / temp dir | Real Win32 UI windows inside `CreateDesktopW` or headless render probes; never touches the live user desktop |
+| `bench` | Exclusive (1 worker) | Safe on any host | Prebuilt direct-binary latency, throughput, RAM, CPU cycles, I/O, and binary-size measurements |
+| `differential` | Exclusive (1 worker) | Safe on any host | Offline parity checks and speedup vs. reference baselines on deterministic synthetic fixtures |
+| `e2e-isolated` | Exclusive (1 worker) | Private desktop / temp dir | Real Win32 UI windows inside `CreateDesktopW` or headless render probes; never touches the live desktop |
 | `e2e-vm` | Exclusive (1 worker) | Human authorization + `--allow-live-vm` | Install, uninstall, rollback, reboot, and shell-replacement tests on a disposable Windows 11 VM |
 
 `--allow-live-vm` is a safety interlock for an already-authorized disposable VM, never a substitute for human authorization. Without `--allow-live-vm`, every `e2e-vm` case reports explicit `SKIP`. Unimplemented adapters report `NOT_IMPLEMENTED` even when `--allow-live-vm` is passed.
@@ -24,20 +24,13 @@ Every test or benchmark case in [`tools/winrust-bench/targets.json`](../../tools
 | Code | Meaning |
 |---|---|
 | `0` | At least one `PASS` (or `--dry-run`) and no failures, regressions, or missing candidates |
-| `1` | Any `FAIL`, `REGRESSION`, or `MISSING_CANDIDATE` |
+| `1` | Any `FAIL`, `REGRESSION`, `MISSING_CANDIDATE`, or refused `--update-baseline` |
 | `2` | Bad CLI args, schema error, duplicate/missing report IDs, or `run --catalog` without `--allow-custom-catalog` |
 | `3` | Non-dry `run` or `compare` completed with zero passing/comparable cases (e.g., all `SKIP` or `NOT_IMPLEMENTED`) |
 
-`list`, `plan`, and `gaps` accept `--catalog <path>` read-only. `run --catalog <path>` requires `--allow-custom-catalog` so untrusted catalogs cannot execute arbitrary commands silently.
+## 2. Resource-Aware Scheduling, Process Safety, and Prebuild Isolation
 
-## 2. Resource-Aware Scheduling and Prebuild Isolation
-
-At startup `winrust-bench doctor` probes:
-
-- Logical processor count (`std::thread::available_parallelism`).
-- Total and available physical RAM (`GlobalMemoryStatusEx`).
-- Windows build number (`winrust_common::windows_build()`).
-- Storage media class for the checkout drive (`winrust_common::storage::probe_volume` / `MediaKind::recommended_workers`).
+At startup `winrust-bench doctor` probes logical CPUs (`available_parallelism`), physical RAM (`GlobalMemoryStatusEx`), Windows build (`winrust_common::windows_build()`), checkout drive media class (`common::storage::MediaKind::recommended_workers`), and available profiler/runner binaries on `PATH` (`samply`, `cargo-nextest`, `cargo-llvm-lines`, `cargo-llvm-cov`, `cargo-bloat`, `hyperfine`, `wpr`, `llvm-size`).
 
 Parallel lanes use:
 
@@ -45,89 +38,90 @@ Parallel lanes use:
 workers = min(cpus, max(1, avail_ram_gib / 2), media_workers)
 ```
 
-where `media_workers` comes from [`common/src/storage/parse.rs`](../../common/src/storage/parse.rs): `Ssd | Nvme` = `cpus.clamp(1, 8)`, `UnknownConservative` = `cpus.clamp(1, 2)`, and `Hdd` = `1`. Passing `--max-jobs N` caps the computed worker count further. Parallel runners divide that single global job budget across concurrent child processes (`max(1, global_budget / workers)`). Exclusive lanes always run with `workers = 1` and pass `CARGO_BUILD_JOBS=1` to child processes.
+where `media_workers` comes from [`common/src/storage/parse.rs`](../../common/src/storage/parse.rs): `Ssd | Nvme` = `cpus.clamp(1, 8)`, `UnknownConservative` = `cpus.clamp(1, 2)`, and `Hdd` = `1`. Passing `--max-jobs N` caps the worker count further and divides that single global job budget across concurrent children (`max(1, global_budget / workers)`). Exclusive lanes always run with `workers = 1` and `CARGO_BUILD_JOBS=1`.
+
+### Process Tree Cleanup and Bounded Capture
+
+Child processes run inside a kill-on-close Win32 Job Object (`CreateJobObjectW` with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`):
+
+- Live volatile metrics (`handles`, `gdi_objects`, `user_objects`, `peak_working_set_kib`, `peak_pagefile_kib`, `private_bytes_kib`) are polled every 15 ms while the child is alive.
+- On timeout or exit, the Job Object is terminated and closed **before** draining stdout/stderr readers, and reader draining is bounded by `mpsc::recv_timeout(2s)` so descendants inheriting pipes cannot hang the harness.
+- Both Cargo `--no-run` prebuilding (`prebuild.rs`) and profiler invocations (`profiler/mod.rs`) run through the same timeout-bounded executor outside measured benchmark `wall_ms`.
 
 ### Cargo JSON `--no-run` Prebuilding
 
 Benchmark and isolated-desktop cases declare a `prebuild` block instead of timing `cargo test` wrapper overhead:
 
-1. `winrust-bench` runs `cargo test --locked --no-run --message-format=json` once before warm-up.
-2. It matches the single `compiler-artifact` line with `profile.test == true` for the exact `target_kind` and `target_name`, verifies the file exists, and measures its exact byte size (never a stale `target/release/*.exe`).
-3. Timed iterations execute the compiled test binary directly, separating process `wall_ms` from inner benchmark timings parsed into `inner_ms`.
-4. Output capture is bounded (256 KiB per stream) and never discarded. `expect` rules (`exact_tests_passed`, `min_tests_passed`, `output_contains`, `expected_search_hits`) reject zero-test selectors, wrong numeric hit pairs (plain and excluded counts checked separately), and missing fixture output.
+1. Runs `cargo test --locked --no-run --message-format=json` with `--prebuild-timeout-secs`.
+2. Selects the single `compiler-artifact` line with `profile.test == true` for the exact `target_kind` and `target_name`.
+3. Inspects the binary's exact byte size, SHA-256 digest (`binary_sha256`), and PE/COFF section virtual sizes (`pe_sections`: `.text`, `.rdata`, `.data`, `.rsrc`, etc.).
+4. Executes the compiled binary directly, separating process `wall_ms` from parsed `inner_ms` (supports `rust-search`, `zipx`, and `winrust-picker` CSV output).
 
 ## 3. Telemetry Schema (`winrust.harness.v1`)
 
-All commands emit deterministic JSON (`--format json`) or JSONL (`--format jsonl`) for LLMs and CI diffing, and compact tables (`--format markdown`) for humans and PR descriptions.
+All additive Phase 2 fields keep `schema: "winrust.harness.v1"` backward-compatible with Phase 1 reports. JSON/JSONL keys and status strings remain strictly language-independent while human-facing CLI usage, errors, and Markdown/template labels route through `winrust_common`'s `t!`/`tf!` macros.
 
-Each `run` report carries:
+Each `run` report includes:
 
-- `schema`: `"winrust.harness.v1"`
-- `command`: `"run"`
-- `metadata`: `git_rev`, `rustc_version`, `arch`, `sccache_active`, `harness_cpu_ms` (measured separately via `GetCurrentProcess`)
-- `host`: logical CPUs, total/available RAM MiB, Windows build, drive letter, media kind, media worker cap
-- `scope_limits`: explicit list of surfaces **not** measured by the run
-- `results[]`: per-case record with:
-  - `id`, `target_id`, `lane`, `status` (`PASS | FAIL | SKIP | UNSUPPORTED | REGRESSION | NOT_IMPLEMENTED`)
-  - `reason`, `iterations`, `sample_count`, `warmup`, `percentiles_descriptive_only` (`true` when `sample_count < 20`), `job_object_used`
-  - `wall_ms`: `{ min, p50, p95, p99, max }` (linearly interpolated; resource medians use matching midpoint semantics on even counts)
-  - `inner_ms`: map of inner benchmark timings parsed from combined stdout/stderr (ms)
-  - `cpu_user_ms`, `cpu_kernel_ms`: `number | null` (`null` when unavailable, never fake `0`)
-  - `peak_working_set_kib`, `private_bytes_kib`, `page_faults`: `number | null` sampled while live and at exit
-  - `read_ops`, `write_ops`, `read_bytes`, `write_bytes`: `number | null`
-  - `handles`, `gdi_objects`, `user_objects`: `number | null` peak sampled while the child process is alive
-  - `tests_passed`: parsed Cargo test summary count (`number | null`)
-  - `binary_bytes`: exact executable byte length when prebuilt or `artifact` exists
-  - `fixture`: optional `{ seed, count }` provenance block
-  - `budget_violations`: exact-byte binary budget checks (`bytes > max_kib * 1024`); unavailable `peak_working_set_kib`, `handles`, or `binary_bytes` fail when a corresponding budget is declared.
+- `metadata`: `git_rev`, `rustc_version`, `arch`, `sccache_active`, `harness_cpu_ms`, and `reproducibility` (`catalog_sha256`, `cargo_build_jobs`, `affinity_mask`, `priority`, `cooldown_ms`, `profile_mode`, `runner_mode`, `iterations`, `warmup`, `redact_paths`, `deterministic_sort`).
+- `host`: CPU count, RAM MiB, Windows build, drive letter, media kind, media worker cap, and `tools` availability map.
+- `scope_limits`: explicit list of surfaces **not** measured by the run.
+- `results[]`:
+  - Identity & status: `id`, `target_id`, `lane`, `status`, `reason`, `iterations`, `sample_count`, `warmup`, `percentiles_descriptive_only` (`sample_count < 20`), `job_object_used`, `output_drain_timed_out`.
+  - Latency & stability (`wall_ms`): `min`, `p25`, `p50`, `p75`, `p95`, `p99`, `max`, `mean`, `stddev`, `iqr`, `cv_pct`, `outlier_count` (Tukey 1.5x IQR fences), `high_variance` (`n >= 3 && cv_pct > 15%`).
+  - Inner metrics (`inner_ms`): parsed operation medians (including `picker_ready_ms`, `picker_listed_ms`, `picker_closed_ms`, `rust-search` hit/exclusion timings, and `zipx` timings).
+  - Execution & hardware counters: `cpu_user_ms`, `cpu_kernel_ms`, `cpu_utilization_pct`, `cpu_cycles` (`QueryProcessCycleTime`), `total_processes` (Job Object `JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION`).
+  - Memory & I/O: `peak_working_set_kib`, `peak_pagefile_kib`, `private_bytes_kib`, `page_faults`, `read_ops`, `write_ops`, `read_bytes`, `write_bytes` (full Job Object tree when assigned).
+  - OS objects: `handles`, `gdi_objects`, `user_objects` (`null` when unavailable, never fake `0`).
+  - Artifact & provenance: `tests_passed`, `binary_bytes`, `binary_sha256`, `pe_sections`, `fixture` (`{ seed, count }`), `budget_violations`.
+  - Optional profiler report (`profile`): `mode`, `status`, `message`, `artifact_path`, `syms_path`, `pdb_path`, `pdb_sha256`, `binary_sha256`, `wall_ms`, `total_lines`, `total_copies`, `file_bytes`, `text_bytes`, `coverage_line_pct`, `coverage_region_pct`, `coverage_fn_pct`, `hotspots`.
 
-Child processes run inside a Win32 Job Object (`CreateJobObjectW` with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) to account for child-tree metrics and prevent orphan processes after timeouts. Nested non-breakaway environments record `job_object_used: false` and fall back to direct child counters.
+## 4. Profiler Integrations and CLI Controls
 
-### Profiler and Coverage Integrations
+Opt-in profiler modes (`--profile <mode>`, artifacts saved under `--profile-dir`, default `target/winrust-bench-profiles`):
 
-Use these tools opt-in on local runs (never enabled in default CI):
+| Mode | Tool | Captures |
+|---|---|---|
+| `samply` | `samply record --save-only --cswitch-markers --unstable-presymbolicate` | Trace `.json.gz`, `.syms.json` sidecar, matching `.pdb` path & SHA-256, binary SHA-256 |
+| `llvm-lines` | `cargo llvm-lines --locked` (`CARGO_RAW=1`) | Total LLVM IR lines/copies and top 10 monomorphization hotspots |
+| `bloat` | `cargo bloat --locked --message-format json -n 15` (`CARGO_RAW=1`) | File size, `.text` size, and top 10 largest functions |
+| `timings` | `cargo build --locked --timings --target-dir <dir>` | HTML compile timing report path and build wall time |
+| `llvm-cov` | `cargo llvm-cov --locked --json --summary-only` | Line, region, and function coverage percentages |
 
-- `samply record --save-only` with the matching PDB beside the trace; never symbolize a trace with a PDB from another revision.
-- `cargo build --timings` against an unused target dir for unit-level compile bottleneck reports.
-- `cargo llvm-lines --locked` to track code-generation volume (compile cost, not runtime latency).
-- `cargo llvm-cov` for selector/module coverage summaries.
+If a profiler binary is missing or ETW access is denied, the harness reports `UNSUPPORTED` by default or `FAIL` when `--require-profile-tools` is set.
 
-## 4. Baseline Comparison and Budgets
+### Key CLI Controls
+
+- `--template <standard|compact-llm|pr-summary|detailed-md>`: standardized output templates with fixed section order (use `compact-llm` for token-bounded LLM ingestion, `pr-summary` for collapsible GitHub PR comments, and `detailed-md` for full dispersion/PE/I/O/profiler dumps).
+- `--runner <cargo-test|nextest>`: optionally run `cargo test` unit cases via `cargo nextest run`.
+- `--cooldown-ms <0..=30000>`, `--affinity <mask>`, `--priority <normal|above-normal|below-normal>`: reproducible benchmark pinning and thermal/IO settle delay.
+- `--timeout-scale <factor>`, `--prebuild-timeout-secs <N>`, `--fail-fast`: execution budget overrides.
+- `--update-baseline <file>`: atomic temp-write + rename **only** when every selected case finishes `PASS` (refuses on `SKIP`, `FAIL`, or `--dry-run`).
+- `--redact-paths`: replaces repo root and user profile prefixes with `<REPO>` / `<USER>` in emitted reports.
+
+## 5. Baseline Comparison and Standardized Workflows
 
 ```powershell
-cargo run --locked -p winrust-bench -- run --case self-probe --iterations 5 --warmup 1 --format json --out target/baseline.json
+cargo run --locked -p winrust-bench -- doctor --format json
+cargo run --locked -p winrust-bench -- run --case self-probe --iterations 5 --warmup 1 --cooldown-ms 20 --affinity 0x0F --priority above-normal --template compact-llm --update-baseline target/baseline.json
+cargo run --locked -p winrust-bench -- run --case bench-search-exclusions --iterations 2 --warmup 1 --profile llvm-lines --template pr-summary --redact-paths
 cargo run --locked -p winrust-bench -- compare target/baseline.json target/candidate.json --max-latency-pct 10 --max-ram-pct 10 --format markdown
 ```
 
-`compare` rejects missing or duplicate `id`s (exit `2`) and evaluates the **union** of baseline and candidate IDs:
+`compare` rejects missing or duplicate `id`s (exit `2`) and evaluates the **union** of baseline and candidate IDs: candidate `FAIL`/`REGRESSION` propagates first, baseline-only IDs report `MISSING_CANDIDATE` (exit `1`), a `PASS` baseline degraded to `SKIP`/`UNSUPPORTED`/`NOT_IMPLEMENTED` reports `REGRESSION` (exit `1`), and optional `cpu_cycles` and `binary_bytes` deltas are reported alongside latency and RAM.
 
-- Candidate `FAIL` or `REGRESSION` propagates first, even with no baseline match.
-- Baseline-only IDs report `MISSING_CANDIDATE` (exit `1`).
-- A `PASS` baseline that becomes `SKIP`, `UNSUPPORTED`, or `NOT_IMPLEMENTED` reports `REGRESSION` (exit `1`).
-- Missing/non-positive `p50` values or non-`PASS` baselines report `UNCOMPARABLE`.
-- New passing cases without a baseline report `MISSING_BASELINE`.
+## 6. Replacement-Target Parity and Expansion Guide
 
-## 5. Replacement-Target Parity and Expansion Guide
+`winrust-bench gaps --format markdown` prints the live catalog from [`tools/winrust-bench/targets.json`](../../tools/winrust-bench/targets.json) across `implemented`, `partial`, `planned`, and `future-unscoped` targets (`services.msc`, `taskschd.msc`, `resmon.exe`, `msinfo32.exe`, Print Queue/OCR, Console/Terminal host).
 
-`winrust-bench gaps --format markdown` prints the live catalog from [`tools/winrust-bench/targets.json`](../../tools/winrust-bench/targets.json) across four parity states: `implemented`, `partial`, `planned`, and `future-unscoped` (currently including `services.msc`, `taskschd.msc`, `resmon.exe`, `msinfo32.exe`, Print Queue/OCR, and Console/Terminal host).
+Offline cases included in Phase 2: `diff-search-paging` (prebuilt `rs` pagination & exclusion tests), `unit-rtaskmgr`, `unit-wintools`, and `unit-topbar`, in addition to `self-probe`, `deps-parity`, `unit-workspace`, `unit-rust-search`, `feature-check-photoview`, `bench-search-exclusions`, `bench-search-snapshot`, `bench-zipx-core`, `e2e-picker-isolated`, and gated `vm-install-rollback`.
 
-To add a new replacement target or test adapter:
+To add a new target or adapter:
 
 1. Add the target entry to [`tools/winrust-bench/targets.json`](../../tools/winrust-bench/targets.json) with unique `id`, `component`, `windows_target`, `parity`, `implemented_capabilities`, `missing_capabilities`, and optional positive `budgets`.
-2. Add one or more cases with explicit `lane`, `tier`, `cwd`, positive `timeout_secs`, `requires_admin`, `requires_live_vm` (`true` for `e2e-vm`), and either `prebuild` (for test binaries) or argv `program`/`args`.
-3. Add `expect` assertions (`exact_tests_passed`, `min_tests_passed`, `output_contains`) so zero-test selectors or truncated outputs fail loudly.
-4. Annotate every new test selector with `Protects`, `Detects`, `Needs`, and `Breadcrumb` comments (see the [`winrust-test-verify`](../../.agents/skills/winrust-test-verify/SKILL.md) skill).
-5. Prove each new check fails on an intentionally broken or slower input before relying on it.
-6. Run `pwsh -NoProfile -File scripts/check.ps1 -p winrust-bench`.
-
-## 6. Phase 2 Offline-First Differential Plan
-
-Phase 2 adapters prioritize read-only, deterministic synthetic fixtures (exact count, ordering, late-winner, and exclusion parity) with zero live `WSearch`, desktop-hook, or service changes:
-
-- Search differential lane: offline reference-result comparison over prebuilt synthetic name tables.
-- Explorer/ZIP differential lane: `rust-explorer`/`zipx` parity against `IFileOperation`, `tar`, and `Expand-Archive` in temp directories.
-- Task Manager lane: `rtaskmgr-win32` CPU-delta handling with explicit invalid/reversed counter gaps.
-- Tools & Media lane: `wintools`, `photoview`, and `winrust-picker` latency, handle-leak, and GDI/USER object ceilings.
-- CI & Cross-Repo lane: baseline artifact diffing and extracting the WinRust-agnostic telemetry/budget core for sibling Rust repositories.
+2. Add cases with explicit `lane`, `tier`, `cwd`, positive `timeout_secs`, `requires_admin`, `requires_live_vm` (`true` for `e2e-vm`), and either `prebuild` or argv `program`/`args`.
+3. Add `expect` assertions (`exact_tests_passed`, `min_tests_passed`, `output_contains`, `expected_search_hits`) so zero-test selectors fail loudly.
+4. Annotate every new test selector with `Protects`, `Detects`, `Needs`, and `Breadcrumb` comments (see [`winrust-test-verify`](../../.agents/skills/winrust-test-verify/SKILL.md)).
+5. Run `pwsh -NoProfile -File scripts/check.ps1 -p winrust-bench` and `python -X utf8 scripts/check-adr-lines.py --base origin/main`.
 
 Related documentation: [`build-and-test.md`](build-and-test.md), [`qa.md`](qa.md), [`windows-internals-and-hdd.md`](windows-internals-and-hdd.md), [`ADR-0001`](../adr/0001-module-size-and-structure.md), and [`skills-and-tooling.md`](skills-and-tooling.md).

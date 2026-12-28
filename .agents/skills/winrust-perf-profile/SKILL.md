@@ -13,6 +13,16 @@ Use this skill when benchmarking, CPU-sampling, reducing allocations, tuning HDD
 
 ## Measurement Workflow
 
+Prefer the pure-Rust harness ([test-bench-architecture.md](../../../docs/agents/test-bench-architecture.md)) for repeatable runs, low-level telemetry, PE section sizes, variance flags, and baseline diffs:
+
+```powershell
+cargo run --locked -p winrust-bench -- doctor --format json
+cargo run --locked -p winrust-bench -- run --case bench-search-exclusions --iterations 5 --warmup 1 --template compact-llm
+cargo run --locked -p winrust-bench -- run --case bench-search-exclusions --iterations 2 --warmup 1 --profile llvm-lines --template pr-summary
+cargo run --locked -p winrust-bench -- run --case self-probe --iterations 5 --warmup 1 --cooldown-ms 20 --update-baseline target/baseline.json
+cargo run --locked -p winrust-bench -- compare target/baseline.json target/candidate.json --max-latency-pct 10 --max-ram-pct 10
+```
+
 1. **Profile configuration:** Use `[profile.bench]` from [.cargo/config.toml](../../../.cargo/config.toml) (`debug = "line-tables-only"`, `strip = "none"`). Shipping release settings stay unchanged.
 2. **Run one exact synthetic selector at a time:** Never run the entire ignored suite on a live desktop. Example in-memory search benchmark:
 

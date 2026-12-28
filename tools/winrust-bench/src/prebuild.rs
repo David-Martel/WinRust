@@ -209,6 +209,34 @@ pub fn parse_inner_timings(output: &str) -> BTreeMap<String, f64> {
             }
         }
     }
+    // winrust-picker desktop CSV: index,ready_ms,listed_ms,closed_ms,handles,gdi,user,peak_kib
+    let mut ready_vals = Vec::new();
+    let mut listed_vals = Vec::new();
+    let mut closed_vals = Vec::new();
+    let mut in_picker_csv = false;
+    for line in output.lines() {
+        let t = line.trim();
+        if t.starts_with("index,ready_ms,listed_ms,closed_ms") {
+            in_picker_csv = true;
+            continue;
+        }
+        if !in_picker_csv { continue; }
+        let cols: Vec<&str> = t.split(',').collect();
+        if cols.len() >= 8 && cols[0].parse::<u64>().is_ok() {
+            if let (Ok(r), Ok(l), Ok(c)) = (cols[1].parse::<f64>(), cols[2].parse::<f64>(), cols[3].parse::<f64>()) {
+                ready_vals.push(r);
+                listed_vals.push(l);
+                closed_vals.push(c);
+            }
+        } else if !t.is_empty() {
+            in_picker_csv = false;
+        }
+    }
+    if !ready_vals.is_empty() {
+        out.insert("picker_ready_ms".into(), crate::stats::median_f64(ready_vals));
+        out.insert("picker_listed_ms".into(), crate::stats::median_f64(listed_vals));
+        out.insert("picker_closed_ms".into(), crate::stats::median_f64(closed_vals));
+    }
     out
 }
 
@@ -254,6 +282,14 @@ mod tests {
         let hits = parse_search_hits(out);
         assert_eq!(hits.get("name_77"), Some(&(11110, 11110)));
         assert_eq!(hits.get("file"), Some(&(1499900, 1499900)));
+
+        let picker = "index,ready_ms,listed_ms,closed_ms,handles,gdi,user,peak_kib\n\
+                      0,10.0,20.0,30.0,80,5,10,12000\n\
+                      1,14.0,26.0,40.0,82,5,10,12100\n";
+        let pm = parse_inner_timings(picker);
+        assert!((pm["picker_ready_ms"] - 12.0).abs() < 1e-6);
+        assert!((pm["picker_listed_ms"] - 23.0).abs() < 1e-6);
+        assert!((pm["picker_closed_ms"] - 35.0).abs() < 1e-6);
     }
 
     // Protects prebuild execution against hanging indefinitely on a stalled Cargo lock or build script.
