@@ -1,9 +1,28 @@
 # The one command that says whether a change is good: clippy (warnings are errors) and tests of both Cargo projects.
 #   check.ps1              everything
 #   check.ps1 -p topbar    only one workspace package
-param([Alias('p')][string]$Package)
+param([Alias('p')][string]$Package, [switch]$DependenciesOnly)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
+# Protects shared dependency versions across Cargo.toml and plugins/rust-search/Cargo.toml.
+# Detects missing crates, ambiguous versions and lockfile drift. Needs the pinned Cargo and both locks.
+if (-not $Package -or $DependenciesOnly) {
+    $prior = $null
+    foreach ($dir in $root, "$root\plugins\rust-search") {
+        Push-Location $dir
+        try {
+            $tree = cargo tree --locked --workspace --depth 0 --prefix none -i sha2 -i zip
+            $versions = @($tree | Where-Object { $_ -match '^(sha2|zip) v' } | Sort-Object)
+            if ($LASTEXITCODE -or $versions.Count -ne 2 -or $versions[0] -notlike 'sha2 v*' -or $versions[1] -notlike 'zip v*') {
+                throw "Missing or ambiguous shared dependency in $dir"
+            }
+            if ($prior -and (Compare-Object $prior $versions)) { throw "Shared versions differ: $prior vs $versions" }
+            $prior = $versions
+        } finally { Pop-Location }
+    }
+    Write-Host "Shared dependencies: $prior"
+    if ($DependenciesOnly) { return }
+}
 # the installer embeds the plugin exes (build.rs), so it cannot compile with an empty payload\
 if (-not $Package -and -not (Test-Path "$root\payload\*.exe")) { & "$PSScriptRoot\build-plugins.ps1"; if ($LASTEXITCODE) { exit 1 } }
 

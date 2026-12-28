@@ -1,0 +1,73 @@
+# Maintaining David-Martel/WinRust
+
+Use the [build guide](build-and-test.md) on Windows. The fork tracks upstream changes for review.
+Its main branch carries the [toolchain pin](../../rust-toolchain.toml), [build profiles](../../.cargo/config.toml)
+and [CargoTools session](../../scripts/enter-fleet.ps1). Keep the search service's unwind behavior and the
+static runtime. Test launcher scripting compatibility before updating Rhai beyond 1.27.
+
+## Configure a trusted checkout
+
+Run these commands in a fresh clone of [the fork](https://github.com/David-Martel/WinRust).
+If upstream already exists, verify its URL instead of adding it again.
+
+```powershell
+git remote add --no-tags -t main upstream https://github.com/HuhDept/WinRust.git
+git remote set-url --push upstream disabled://read-only
+git config --local remote.pushDefault origin
+git config --local push.default simple
+git config --local pull.ff only
+git config --local fetch.prune true
+git remote -v
+git config --show-origin --get core.hooksPath
+```
+
+On a Windows fleet machine with Git Guard, PowerShell 7 and CargoTools, review the
+[downstream hook](../../.git-guard/pre-push.local), then run `git config --local winrust.fleetChecks true`.
+Git Guard 0.2.29 replays the push refs after its identity, hygiene and policy checks.
+The hook validates branch tips only from a clean tracked checkout at the pushed commit.
+It runs the [dependency check](../../scripts/check.ps1) against both locked trees.
+Tag operations and branch deletions do not build. Keep Git Guard's downstream retry cache off here
+because the toolchain and ignored build inputs can change independently of the commit.
+The full Windows checks still run separately before review and in [CI](../../.github/workflows/build.yml).
+
+The [ADR self-test](../../scripts/test_check_adr_lines.py) commits only synthetic Rust files.
+It copies the [checker](../../scripts/check-adr-lines.py) into the temporary checkout after each commit.
+This prevents the host from linting an unrelated copy as part of each fixture. Real checker edits still
+receive normal hooks. Run `uv run python -B -X utf8 scripts/test_check_adr_lines.py` for the self-test.
+
+## Select upstream changes
+
+The [Monday review](../../.github/workflows/upstream-review.yml) compares both public branches
+without checking out upstream files. Run it manually under Actions after a long idle period.
+Its summary lists up to 100 candidate commits. A green comparison means the inventory succeeded.
+Review merge resolutions and the full diff separately. Patch matching can miss squashed or rewritten equivalents.
+
+```powershell
+git fetch --all --prune
+git switch main
+git merge --ff-only origin/main
+git log --right-only --cherry-pick --no-merges --reverse --oneline origin/main...upstream/main
+git log --merges --oneline origin/main..upstream/main
+git diff --stat origin/main...upstream/main
+```
+
+Inspect candidate patches and their prerequisites with `git show`. Prioritize correctness, crashes,
+Windows compatibility and measured performance. Review changes to update keys, installers, workflows,
+dependencies and scripts before executing anything. Create a topic branch from current main and use
+`git cherry-pick -x <commit>` for independent changes. Keep the original author and cite the upstream
+commit in the PR. For interdependent changes, merge a reviewed upstream tip on the topic branch and
+inspect the resolutions. Never reset the fork to upstream. Avoid the GitHub sync button for selective updates.
+
+## Qualify a change
+
+Run the [full build and checks](build-and-test.md) on the exact candidate. Compare the payload to
+[its manifest](../../payload.txt), run the relevant benchmark and record the compiler, job count,
+target freshness, cache levels and exact output counts. Keep raw traces local. For suspected build bloat,
+run `cargo llvm-lines --manifest-path plugins/rust-search/Cargo.toml --bin rs --target-dir target/ir`
+with cargo-llvm-lines installed. IR lines indicate code-generation volume, not runtime cost.
+Use [Samply](https://github.com/mstange/samply) with the matching bench PDB for CPU attribution.
+
+Push to origin and open a PR explicitly against David-Martel/WinRust. Check reviews and CI at its exact head.
+Verify the merged tree against the tested commit before retiring the branch. The fork builds test artifacts.
+The upstream developer release job is restricted to HuhDept. Keep installation, signing, update channels
+and shell replacement separately authorized. Validate installation and rollback in a disposable Windows VM.
