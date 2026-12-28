@@ -331,7 +331,6 @@ fn phase2_controls_templates_baseline_guard_redaction_and_compat() {
         &["run", "--case", "self-probe", "--affinity", "0"][..],
         &["run", "--case", "self-probe", "--priority", "bogus"][..],
         &["run", "--case", "self-probe", "--profile", "bogus"][..],
-        &["run", "--case", "self-probe", "--profile-retain", "bogus"][..],
         &["run", "--case", "self-probe", "--template", "bogus"][..],
         &["run", "--case", "self-probe", "--runner", "bogus"][..],
         &["run", "--case", "self-probe", "--timeout-scale", "0"][..],
@@ -342,9 +341,9 @@ fn phase2_controls_templates_baseline_guard_redaction_and_compat() {
     }
 }
 
-// Protects Phase 3 hyperfine profiling, doctor sccache/tool probes, and opt-in timings flags.
-// Detects missing hyperfine stats conversion or broken --profile-keep-target/--profile-retain flags.
-// Needs: temp dir, hyperfine. Breadcrumb: tools/winrust-bench/src/profiler/extra.rs.
+// Protects Phase 3 hyperfine quoting/stubbed integration, missing-tool fallback, and doctor probes.
+// Detects lossy backslash/apostrophe escaping or failing when hyperfine is absent from PATH.
+// Needs: temp dir. Breadcrumb: tools/winrust-bench/src/profiler/extra.rs.
 #[test]
 fn phase3_hyperfine_and_doctor_tool_probes_work() {
     let tmp = TempDir::new("phase3");
@@ -355,16 +354,44 @@ fn phase3_hyperfine_and_doctor_tool_probes_work() {
     assert!(dv["host"]["tools"]["cargo-audit"].is_boolean());
     assert!(dv["host"]["tools"]["cargo-deny"].is_boolean());
 
-    let (hc, hout, herr) = run_cli(&[
-        "run", "--case", "self-probe", "--iterations", "2", "--warmup", "1",
-        "--profile", "hyperfine", "--profile-dir", &tmp.0.to_string_lossy(),
-        "--profile-retain", "1", "--format", "json",
-    ]);
-    assert_eq!(hc, 0, "stderr: {herr}");
-    let hv: Value = serde_json::from_str(&hout).unwrap();
+    let stub_dir = tmp.0.join("stub-bin");
+    fs::create_dir_all(&stub_dir).unwrap();
+    fs::copy(bin(), stub_dir.join("hyperfine.exe")).unwrap();
+    let cat = tmp.0.join("hf.json");
+    fs::write(
+        &cat,
+        r#"{"schema":"winrust.catalog.v1","targets":[{"id":"t","component":"c","windows_target":"w","parity":"partial"}],"cases":[{"id":"hf-quote","target_id":"t","lane":"bench","tier":"fast","description":"quote test","program":"SELF","args":["--version","foo\\bar","don't"],"cwd":".","timeout_secs":15,"requires_admin":false,"requires_live_vm":false}]}"#,
+    ).unwrap();
+    let out = Command::new(bin())
+        .env("WINRUST_BENCH_HYPERFINE_STUB", "1")
+        .env("PATH", &stub_dir)
+        .args([
+            "run", "--catalog", &cat.to_string_lossy(), "--allow-custom-catalog",
+            "--iterations", "2", "--warmup", "1",
+            "--profile", "hyperfine", "--profile-dir", &tmp.0.to_string_lossy(), "--format", "json",
+        ]).output().unwrap();
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let hv: Value = serde_json::from_slice(&out.stdout).unwrap();
     let prof = &hv["results"][0]["profile"];
     assert_eq!(prof["mode"], "hyperfine");
     assert_eq!(prof["status"], "PASS");
-    assert!(prof["median_ms"].as_f64().is_some_and(|m| m >= 100.0));
-    assert!(prof["artifact_size_bytes"].as_u64().is_some_and(|n| n > 0));
+    assert!(prof["median_ms"].as_f64().is_some_and(|m| m > 40.0));
+    let art = fs::read_to_string(prof["artifact_path"].as_str().unwrap()).unwrap();
+    let art_v: Value = serde_json::from_str(&art).unwrap();
+    let cmd = art_v["results"][0]["command"].as_str().unwrap();
+    assert!(cmd.contains(r"'foo\bar'"), "backslash lost: {cmd}");
+    assert!(cmd.contains("'don'\\''t'"), "apostrophe escaping lost: {cmd}");
+
+    // Empty PATH must degrade hyperfine cleanly to UNSUPPORTED.
+    let empty_dir = tmp.0.join("empty-bin");
+    fs::create_dir_all(&empty_dir).unwrap();
+    let miss = Command::new(bin())
+        .env("PATH", &empty_dir)
+        .args([
+            "run", "--case", "self-probe", "--iterations", "1",
+            "--profile", "hyperfine", "--profile-dir", &tmp.0.to_string_lossy(), "--format", "json",
+        ]).output().unwrap();
+    assert_eq!(miss.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&miss.stderr));
+    let mv: Value = serde_json::from_slice(&miss.stdout).unwrap();
+    assert_eq!(mv["results"][0]["profile"]["status"], "UNSUPPORTED");
 }

@@ -93,7 +93,7 @@ pub struct RunOptions {
     pub max_jobs: Option<usize>, pub cooldown_ms: u64, pub affinity_mask: Option<usize>,
     pub priority_class: Option<u32>, pub timeout_scale: f64, pub prebuild_timeout_secs: u64,
     pub fail_fast: bool, pub runner_mode: RunnerMode, pub profile_mode: ProfileMode,
-    pub profile_dir: PathBuf, pub profile_keep_target: bool, pub profile_retain: usize,
+    pub profile_dir: PathBuf, pub profile_keep_target: bool,
     pub require_profile_tools: bool,
 }
 
@@ -206,7 +206,6 @@ fn execute_case(case: &CaseEntry, catalog: &Catalog, repo_root: &Path, opts: &Ru
     }
     let prof_opts = ProfileOptions {
         keep_target: opts.profile_keep_target,
-        retain: opts.profile_retain,
         iterations: count,
         warmup: opts.warmup,
         require_tools: opts.require_profile_tools,

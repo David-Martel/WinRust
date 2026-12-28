@@ -43,7 +43,7 @@ winrust-bench 0.3.0 — стенд тестов, бенчмарков, проф�
                     [--affinity MASK] [--priority normal|above-normal|below-normal]
                     [--timeout-scale F] [--prebuild-timeout-secs N] [--fail-fast]
                     [--runner cargo-test|nextest] [--profile none|samply|llvm-lines|bloat|timings|llvm-cov|hyperfine|flamegraph|wpr-cpu]
-                    [--profile-dir DIR] [--profile-keep-target] [--profile-retain N] [--require-profile-tools] [--allow-live-vm] [--dry-run]
+                    [--profile-dir DIR] [--profile-keep-target] [--require-profile-tools] [--allow-live-vm] [--dry-run]
                     [--template standard|compact-llm|pr-summary|detailed-md] [--redact-paths]
                     [--out <file>] [--update-baseline <file>] [--format ...]
   winrust-bench compare <baseline.json> <candidate.json> [--max-latency-pct P] [--max-ram-pct P] [--format ...]
@@ -61,7 +61,7 @@ Usage:
                     [--affinity MASK] [--priority normal|above-normal|below-normal]
                     [--timeout-scale F] [--prebuild-timeout-secs N] [--fail-fast]
                     [--runner cargo-test|nextest] [--profile none|samply|llvm-lines|bloat|timings|llvm-cov|hyperfine|flamegraph|wpr-cpu]
-                    [--profile-dir DIR] [--profile-keep-target] [--profile-retain N] [--require-profile-tools] [--allow-live-vm] [--dry-run]
+                    [--profile-dir DIR] [--profile-keep-target] [--require-profile-tools] [--allow-live-vm] [--dry-run]
                     [--template standard|compact-llm|pr-summary|detailed-md] [--redact-paths]
                     [--out <file>] [--update-baseline <file>] [--format ...]
   winrust-bench compare <baseline.json> <candidate.json> [--max-latency-pct P] [--max-ram-pct P] [--format ...]
@@ -75,7 +75,7 @@ struct Flags {
     iterations: usize, warmup: usize, cooldown_ms: u64, max_jobs: Option<usize>,
     affinity_mask: Option<usize>, priority_name: String, priority_class: Option<u32>,
     timeout_scale: f64, prebuild_timeout_secs: u64, fail_fast: bool, runner_mode: RunnerMode,
-    profile_mode: ProfileMode, profile_dir: PathBuf, profile_keep_target: bool, profile_retain: usize, require_profile_tools: bool,
+    profile_mode: ProfileMode, profile_dir: PathBuf, profile_keep_target: bool, require_profile_tools: bool,
     allow_live_vm: bool, dry_run: bool, redact_paths: bool, out: Option<PathBuf>, update_baseline: Option<PathBuf>,
     max_latency_pct: f64, max_ram_pct: f64, positionals: Vec<String>,
 }
@@ -109,7 +109,7 @@ fn parse_flags(args: &[String]) -> Result<Flags, String> {
         iterations: 1, warmup: 0, cooldown_ms: 0, max_jobs: None, affinity_mask: None, priority_name: "default".into(),
         priority_class: None, timeout_scale: 1.0, prebuild_timeout_secs: 300, fail_fast: false,
         runner_mode: RunnerMode::CargoTest, profile_mode: ProfileMode::None,
-        profile_dir: PathBuf::from("target/winrust-bench-profiles"), profile_keep_target: false, profile_retain: 0, require_profile_tools: false,
+        profile_dir: PathBuf::from("target/winrust-bench-profiles"), profile_keep_target: false, require_profile_tools: false,
         allow_live_vm: false, dry_run: false, redact_paths: false, out: None, update_baseline: None,
         max_latency_pct: 10.0, max_ram_pct: 10.0, positionals: Vec::new(),
     };
@@ -129,7 +129,6 @@ fn parse_flags(args: &[String]) -> Result<Flags, String> {
             "--profile" => { let s = next_val(args, &mut i, a)?; f.profile_mode = ProfileMode::parse(&s).ok_or_else(|| tf!("неизвестный профиль '{}'", "unknown profile '{}'", s))?; }
             "--profile-dir" => f.profile_dir = PathBuf::from(next_val(args, &mut i, a)?),
             "--profile-keep-target" => f.profile_keep_target = true,
-            "--profile-retain" => { let v = next_val(args, &mut i, a)?; f.profile_retain = v.parse::<usize>().map_err(|_| tf!("неверное --profile-retain '{}'", "invalid --profile-retain '{}'", v))?; }
             "--require-profile-tools" => f.require_profile_tools = true,
             "--iterations" => { let v = next_val(args, &mut i, a)?; f.iterations = v.parse::<usize>().ok().filter(|&n| n >= 1).ok_or_else(|| tf!("неверное --iterations '{}'", "invalid --iterations '{}'", v))?; }
             "--warmup" => { let v = next_val(args, &mut i, a)?; f.warmup = v.parse::<usize>().map_err(|_| tf!("неверное --warmup '{}'", "invalid --warmup '{}'", v))?; }
@@ -239,7 +238,7 @@ fn execute(args: &[String]) -> Result<ExitCode, (ExitCode, String)> {
                 timeout_scale: flags.timeout_scale, prebuild_timeout_secs: flags.prebuild_timeout_secs,
                 fail_fast: flags.fail_fast, runner_mode: flags.runner_mode, profile_mode: flags.profile_mode,
                 profile_dir: flags.profile_dir.clone(), profile_keep_target: flags.profile_keep_target,
-                profile_retain: flags.profile_retain, require_profile_tools: flags.require_profile_tools,
+                require_profile_tools: flags.require_profile_tools,
             };
             let results = runner::run_cases(&cases, &cat, &host, &cwd, &opts);
             let repro = ReproContext {
@@ -289,9 +288,18 @@ fn execute(args: &[String]) -> Result<ExitCode, (ExitCode, String)> {
     }
 }
 
+fn maybe_run_hyperfine_stub(args: &[String]) -> Option<ExitCode> {
+    env::var_os("WINRUST_BENCH_HYPERFINE_STUB")?;
+    let out = args.windows(2).find(|w| w[0] == "--export-json").map(|w| &w[1])?;
+    let cmd = args.last().cloned().unwrap_or_default();
+    let body = serde_json::json!({"results":[{"command":cmd,"mean":0.042,"stddev":0.002,"median":0.041,"min":0.040,"max":0.045,"user":0.020,"system":0.005}]}).to_string();
+    Some(if fs::write(out, body).is_ok() { ExitCode::SUCCESS } else { ExitCode::from(1) })
+}
+
 fn main() -> ExitCode {
     winrust_common::utf8_console();
     let args: Vec<String> = env::args().skip(1).collect();
+    if let Some(code) = maybe_run_hyperfine_stub(&args) { return code; }
     match execute(&args) {
         Ok(code) => code,
         Err((code, msg)) => { eprintln!("winrust-bench: {msg}"); code }

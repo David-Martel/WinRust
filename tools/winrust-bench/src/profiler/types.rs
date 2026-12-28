@@ -49,7 +49,6 @@ impl ProfileMode {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProfileOptions {
     pub keep_target: bool,
-    pub retain: usize,
     pub iterations: usize,
     pub warmup: usize,
     pub require_tools: bool,

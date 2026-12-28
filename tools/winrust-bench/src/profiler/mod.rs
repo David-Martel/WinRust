@@ -141,7 +141,6 @@ fn run_samply(
     let exe_path = Path::new(prog);
     let pdb = locate_pdb(exe_path);
     let syms = locate_syms_sidecar(&out_file, &run_dir, &case.id);
-    let _ = extra::prune_old_run_dirs(out_dir, &case.id, opts.retain);
     ProfileReport {
         mode: "samply", status: "PASS",
         artifact_path: Some(out_file.to_string_lossy().into_owned()),
@@ -156,14 +155,14 @@ fn run_samply(
 }
 
 pub(super) fn run_cargo_tool(
-    mode: ProfileMode, tool_bin: &str, args: Vec<String>, repo_root: &Path, timeout_secs: u64, jobs: usize, require_tools: bool,
+    mode: ProfileMode, tool_bin: &str, args: Vec<String>, work_dir: &Path, timeout_secs: u64, jobs: usize, require_tools: bool,
 ) -> Result<(String, f64), Box<ProfileReport>> {
     if !find_tool_in_path(tool_bin) {
         return Err(Box::new(ProfileReport::unavailable(mode, require_tools, format!("{tool_bin} not found on PATH"))));
     }
     let envs = [("CARGO_RAW", "1".to_owned()), ("CARGO_BUILD_JOBS", jobs.max(1).to_string())];
     let cargo = crate::prebuild::resolve_cargo_exe();
-    let sample = telemetry::run_once_with_limit(&cargo, &args, repo_root, timeout_secs, &envs, MAX_PROFILE_CAPTURE_BYTES)
+    let sample = telemetry::run_once_with_limit(&cargo, &args, work_dir, timeout_secs, &envs, MAX_PROFILE_CAPTURE_BYTES)
         .map_err(|e| Box::new(ProfileReport::unavailable(mode, require_tools, format!("cargo spawn failed: {e}"))))?;
     if sample.timed_out { return Err(Box::new(ProfileReport::unavailable(mode, true, format!("{} timed out after {timeout_secs}s", mode.as_str())))); }
     if sample.exit_code != Some(0) {
@@ -185,7 +184,7 @@ pub fn run_profile(
         ProfileMode::None => return None,
         ProfileMode::Samply => run_samply(case, prog, effective_args, &out_dir, repo_root, timeout_secs, opts),
         ProfileMode::Hyperfine => extra::run_hyperfine(case, prog, effective_args, &out_dir, repo_root, timeout_secs, opts),
-        ProfileMode::Flamegraph => extra::run_flamegraph(case, &out_dir, repo_root, timeout_secs, jobs, opts),
+        ProfileMode::Flamegraph => extra::run_flamegraph(case, effective_args, &out_dir, repo_root, timeout_secs, jobs, opts),
         ProfileMode::WprCpu => extra::run_wpr_cpu(case, prog, effective_args, &out_dir, repo_root, timeout_secs, opts),
         ProfileMode::LlvmLines => {
             let mut args = vec!["llvm-lines".into(), "--locked".into()];
@@ -230,11 +229,16 @@ pub fn run_profile(
             match run_cargo_tool(mode, "cargo", args, repo_root, timeout_secs, jobs, opts.require_tools) {
                 Ok((_, wall_ms)) => {
                     let copied = fs::copy(&html_src, &html_dst).ok().filter(|&n| n > 0);
-                    let pruned = if copied.is_some() && !opts.keep_target { fs::remove_dir_all(&td).is_ok() } else { false };
-                    let _ = extra::prune_old_run_dirs(&out_dir, &format!("timings-{}", case.id), opts.retain);
+                    let mut msg = copied.is_none().then(|| format!("timing report missing or empty at {}", html_src.display()));
+                    let pruned = if copied.is_some() && !opts.keep_target {
+                        match fs::remove_dir_all(&td) {
+                            Ok(()) => true,
+                            Err(e) => { msg = Some(format!("failed to prune target-scratch {}: {e}", td.display())); false }
+                        }
+                    } else { false };
                     ProfileReport {
                         mode: "timings", status: if copied.is_some() { "PASS" } else { "FAIL" },
-                        message: copied.is_none().then(|| format!("timing report missing or empty at {}", html_src.display())),
+                        message: msg,
                         artifact_path: copied.map(|_| html_dst.to_string_lossy().into_owned()),
                         artifact_size_bytes: copied,
                         pruned_target_dir: Some(pruned),
@@ -314,23 +318,19 @@ mod tests {
         assert!(push_cargo_target_args(&mut Vec::new(), &mk_case("deps", "pwsh", vec!["-File", "x.ps1"]), Path::new("."), true, true).is_err());
     }
 
-    // Protects prior profiler artifacts via create_dir-owned temp root and opt-in retention pruning.
-    // Detects deleting PID-named directories, pruning when retain=0, or pruning unrelated dirs.
+    // Protects prior profiler artifacts via create_dir-owned temp root and unique run directories.
+    // Detects deleting PID-named directories or overwriting prior traces across repeated runs.
     // Needs: temp dir. Breadcrumb: tools/winrust-bench/src/profiler/mod.rs.
     #[test]
-    fn unique_run_dir_preserves_prior_artifacts_and_prune_is_opt_in() {
+    fn unique_run_dir_preserves_prior_artifacts_across_runs() {
         let tmp = OwnedTempDir::new("profdir");
         let d1 = unique_run_dir(&tmp.0, "case").unwrap();
         let d2 = unique_run_dir(&tmp.0, "case").unwrap();
-        let d3 = unique_run_dir(&tmp.0, "case").unwrap();
         let other = unique_run_dir(&tmp.0, "other").unwrap();
         let sentinel = d1.join("case.json.gz");
         fs::write(&sentinel, b"prior-trace").unwrap();
         assert_ne!(d1, d2);
-        assert_eq!(extra::prune_old_run_dirs(&tmp.0, "case", 0), 0);
-        assert!(sentinel.is_file());
-        assert_eq!(extra::prune_old_run_dirs(&tmp.0, "case", 2), 1);
-        assert!(!d1.exists());
-        assert!(d2.is_dir() && d3.is_dir() && other.is_dir());
+        assert!(d1.is_dir() && d2.is_dir() && other.is_dir());
+        assert_eq!(fs::read(&sentinel).unwrap(), b"prior-trace");
     }
 }
