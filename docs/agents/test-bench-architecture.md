@@ -97,6 +97,17 @@ Every profiler invocation writes into a unique per-run subdirectory (`<profile_d
 
 ### Windows PGO and `sccache` Hygiene
 
+The [cache probe](../../tools/winrust-bench/src/resources.rs) reads cumulative server counters across languages.
+Other jobs can contribute, so this rate cannot measure one build's cache reuse.
+The report keeps valid counters and leaves an aggregate unknown when a language count is malformed
+or their sum overflows. A missing counter, an empty sample or an overflowing denominator leaves
+`hit_rate_pct` unknown. Run `cargo test --locked -p winrust-bench cache_counters_` to check these
+boundaries with synthetic JSON, including the 66.7% rounding control.
+
+Review of `cache_counters_require_every_language` and `cache_counters_check_totals_before_division`
+in Git blob `f0f3cf5ba02ee1d3557ca78d441d666d664a43e6` passed. The reviewer confirmed
+that both failure paths preserve valid counters and the positive control exercises rounding.
+
 Lessons proven in `David-Martel/uutils-windows` when tuning Windows Rust binaries:
 
 - **`ExitProcess` skips CRT `atexit` handlers:** Binaries that exit through `std::process::exit` can leave 0-byte `.profraw` files under `-Cprofile-generate`. Link a `.CRT$XLY` TLS callback flushing `__llvm_profile_write_file()` on `DLL_PROCESS_DETACH` only into the instrumented build (never shipped binaries).

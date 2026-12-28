@@ -96,14 +96,14 @@ pub(crate) fn parse_sccache_stats(raw: &str) -> Option<SccacheStats> {
     let v: Value = serde_json::from_str(raw).ok()?;
     let sum_counts = |ptr: &str| -> Option<u64> {
         let obj = v.pointer(ptr)?.as_object()?;
-        Some(obj.values().filter_map(Value::as_u64).sum())
+        obj.values().try_fold(0_u64, |sum, count| sum.checked_add(count.as_u64()?))
     };
     let cache_hits = sum_counts("/stats/cache_hits/counts");
     let cache_misses = sum_counts("/stats/cache_misses/counts");
-    let hit_rate_pct = match (cache_hits, cache_misses) {
-        (Some(h), Some(m)) if h + m > 0 => Some(((1000.0 * (h as f64) / ((h + m) as f64)).round()) / 10.0),
-        _ => None,
-    };
+    let hit_rate_pct = cache_hits.zip(cache_misses).and_then(|(hits, misses)| {
+        let total = hits.checked_add(misses)?;
+        (total != 0).then(|| (1000.0 * hits as f64 / total as f64).round() / 10.0)
+    });
     Some(SccacheStats {
         version: v.get("version").and_then(Value::as_str).map(str::to_owned),
         cache_location: v.get("cache_location").and_then(Value::as_str).map(str::to_owned),
@@ -207,5 +207,39 @@ mod tests {
         let empty = r#"{"version":"0.22.0","stats":{"compile_requests":0,"cache_hits":{"counts":{}},"cache_misses":{"counts":{}},"cache_errors":{"counts":{}}}}"#;
         let es = parse_sccache_stats(empty).expect("empty sccache stats");
         assert_eq!(es.hit_rate_pct, None);
+    }
+
+    // parse_sccache_stats must retain valid fields without reporting a partial success rate.
+    // Synthetic server JSON covers malformed language totals without a running cache.
+    #[test]
+    fn cache_counters_require_every_language() -> Result<(), &'static str> {
+        for invalid in [serde_json::json!("3"), serde_json::json!(-1), Value::Null] {
+            let raw = serde_json::json!({"stats": {
+                "cache_hits": {"counts": {"Rust": 2, "C": invalid}},
+                "cache_misses": {"counts": {"Rust": 1}}
+            }});
+            let s = parse_sccache_stats(&raw.to_string()).ok_or("valid stats object")?;
+            assert_eq!((s.cache_hits, s.cache_misses, s.hit_rate_pct), (None, Some(1), None));
+        }
+        Ok(())
+    }
+
+    // Exercise both arithmetic boundaries in parse_sccache_stats and a rounding control.
+    // Each tuple is an independent server snapshot, with no compiler or network needed.
+    #[test]
+    fn cache_counters_check_totals_before_division() -> Result<(), &'static str> {
+        for (rust, c, hits, rate) in [
+            (1, 1, Some(2), Some(66.7)),
+            (u64::MAX, 0, Some(u64::MAX), None),
+            (u64::MAX, 1, None, None),
+        ] {
+            let raw = serde_json::json!({"stats": {
+                "cache_hits": {"counts": {"Rust": rust, "C": c}},
+                "cache_misses": {"counts": {"Rust": 1}}
+            }});
+            let s = parse_sccache_stats(&raw.to_string()).ok_or("valid stats object")?;
+            assert_eq!((s.cache_hits, s.hit_rate_pct), (hits, rate));
+        }
+        Ok(())
     }
 }
