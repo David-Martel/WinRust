@@ -11,7 +11,7 @@ Run these commands in a fresh clone of [the fork](https://github.com/David-Marte
 If upstream already exists, verify its URL instead of adding it again.
 
 ```powershell
-git remote add --no-tags -t main upstream https://github.com/HuhDept/WinRust.git
+git remote add --no-tags upstream https://github.com/HuhDept/WinRust.git
 git remote set-url --push upstream disabled://read-only
 git config --local remote.pushDefault origin
 git config --local push.default simple
@@ -20,6 +20,13 @@ git config --local fetch.prune true
 git remote -v
 git config --show-origin --get core.hooksPath
 ```
+
+Keep the standard branch fetch mapping on both remotes. A main-only refspec on even one
+remote makes Git Guard 0.2.29 discard tracking evidence when computing the push range.
+An initial topic push can then rescan already published history. For a main-only upstream,
+run `git remote set-branches upstream '*'`, fetch both remotes and verify
+`git rev-list HEAD --not --remotes=origin --count` before retrying. Investigate any
+finding against the actual commit. Leave the scanner and signing checks enabled.
 
 On a Windows fleet machine with Git Guard, PowerShell 7 and CargoTools, review the
 [downstream hook](../../.git-guard/pre-push.local), then run `git config --local winrust.fleetChecks true`.
