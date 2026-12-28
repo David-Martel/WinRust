@@ -319,12 +319,39 @@ fn phase2_controls_templates_baseline_guard_redaction_and_compat() {
     assert!(cand_v["results"][0]["cpu_cycles"].as_u64().is_some_and(|c| c > 0));
 
     // Backward compatibility: Phase 1 baseline (no cpu_cycles/reproducibility) compares cleanly vs Phase 2 candidate.
+    // Reuse the candidate's own p50 and peak WS so host load cannot cause false latency/RAM regressions;
+    // also include a negative control where a >10% slower candidate triggers REGRESSION (exit 1).
+    let cand_p50 = cand_v["results"][0]["wall_ms"]["p50"].as_f64().unwrap();
+    let cand_ws = cand_v["results"][0]["peak_working_set_kib"].as_u64().unwrap();
     let p1 = tmp.0.join("phase1.json");
-    fs::write(&p1, r#"{"schema":"winrust.harness.v1","results":[{"id":"self-probe","status":"PASS","wall_ms":{"p50":150.0},"peak_working_set_kib":12000}]}"#).unwrap();
+    let p1_doc = serde_json::json!({
+        "schema": "winrust.harness.v1",
+        "results": [{
+            "id": "self-probe", "status": "PASS",
+            "wall_ms": { "p50": cand_p50 },
+            "peak_working_set_kib": cand_ws,
+        }],
+    });
+    fs::write(&p1, p1_doc.to_string()).unwrap();
     let (cmp_code, cmp_out, cmp_err) = run_cli(&["compare", &p1.to_string_lossy(), &out_json.to_string_lossy(), "--format", "json"]);
     assert_eq!(cmp_code, 0, "stderr: {cmp_err}");
     let cmp_v: Value = serde_json::from_str(&cmp_out).unwrap();
     assert_eq!(cmp_v["results"][0]["status"], "PASS");
+
+    let p1_fast = tmp.0.join("phase1_fast.json");
+    let p1_fast_doc = serde_json::json!({
+        "schema": "winrust.harness.v1",
+        "results": [{
+            "id": "self-probe", "status": "PASS",
+            "wall_ms": { "p50": (cand_p50 / 2.0).max(0.1) },
+            "peak_working_set_kib": cand_ws,
+        }],
+    });
+    fs::write(&p1_fast, p1_fast_doc.to_string()).unwrap();
+    let (reg_code, reg_out, _) = run_cli(&["compare", &p1_fast.to_string_lossy(), &out_json.to_string_lossy(), "--format", "json"]);
+    assert_eq!(reg_code, 1, "expected REGRESSION for >10% slower candidate vs v1 baseline");
+    let reg_v: Value = serde_json::from_str(&reg_out).unwrap();
+    assert_eq!(reg_v["results"][0]["status"], "REGRESSION");
 
     // Invalid Phase 2 flag values fail with exit code 2.
     for bad in [
