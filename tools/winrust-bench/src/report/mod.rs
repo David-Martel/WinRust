@@ -94,6 +94,11 @@ pub(super) fn meta_json(m: &RunMetadata) -> Value {
         "rustc_version": m.rustc_version,
         "arch": m.arch,
         "sccache_active": m.sccache_active,
+        "sccache_stats": m.sccache_stats.as_ref().map(|s| json!({
+            "version": s.version, "cache_location": s.cache_location,
+            "compile_requests": s.compile_requests, "cache_hits": s.cache_hits,
+            "cache_misses": s.cache_misses, "cache_errors": s.cache_errors,
+        })),
         "harness_cpu_ms": m.harness_cpu_ms,
         "reproducibility": {
             "catalog_sha256": m.repro.catalog_sha256,
@@ -204,7 +209,7 @@ pub fn render_gaps(catalog: &Catalog, fmt: Format) -> String {
 }
 
 fn result_json(r: &CaseResult) -> Value {
-    json!({
+    let mut obj = json!({
         "id": r.id, "target_id": r.target_id, "lane": r.lane, "status": r.status, "reason": r.reason,
         "iterations": r.iterations, "sample_count": r.iterations, "warmup": r.warmup,
         "percentiles_descriptive_only": r.percentiles_descriptive_only,
@@ -228,10 +233,14 @@ fn result_json(r: &CaseResult) -> Value {
         "handles": r.handles, "gdi_objects": r.gdi_objects, "user_objects": r.user_objects,
         "tests_passed": r.tests_passed, "binary_bytes": r.binary_bytes,
         "binary_sha256": r.binary_sha256, "pe_sections": r.pe_sections,
-        "profile": r.profile.as_ref().map(|p| p.to_json()),
-        "fixture": r.fixture.as_ref().map(|f| json!({ "seed": f.seed, "count": f.count })),
         "budget_violations": r.budget_violations,
-    })
+    });
+    if let Some(m) = obj.as_object_mut() {
+        m.insert("heap_stats".into(), json!(r.heap_stats));
+        m.insert("profile".into(), r.profile.as_ref().map_or(Value::Null, |p| p.to_json()));
+        m.insert("fixture".into(), r.fixture.as_ref().map_or(Value::Null, |f| json!({ "seed": f.seed, "count": f.count })));
+    }
+    obj
 }
 
 pub fn render_run(

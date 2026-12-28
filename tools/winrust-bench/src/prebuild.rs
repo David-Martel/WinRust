@@ -152,6 +152,35 @@ pub fn parse_search_hits(output: &str) -> BTreeMap<String, (u64, u64)> {
     out
 }
 
+/// Extracts heap allocation summary counts from `dhat` stdout/stderr lines.
+pub fn parse_dhat_summary(output: &str) -> BTreeMap<String, u64> {
+    let parse_num = |tok: &str| tok.replace(',', "").parse::<u64>().ok();
+    let mut out = BTreeMap::new();
+    for line in output.lines() {
+        let t = line.trim();
+        let Some(rest) = t.strip_prefix("dhat:") else { continue };
+        let r = rest.trim();
+        if let Some(after) = r.strip_prefix("Total:") {
+            let parts: Vec<&str> = after.split_whitespace().collect();
+            if parts.len() >= 5 && parts[1] == "bytes" && parts[2] == "in" && parts[4] == "blocks" {
+                if let Some(b) = parse_num(parts[0]) { out.insert("total_bytes".into(), b); }
+                if let Some(n) = parse_num(parts[3]) { out.insert("total_blocks".into(), n); }
+            }
+        } else if let Some(after) = r.strip_prefix("At t-gmax:") {
+            let parts: Vec<&str> = after.split_whitespace().collect();
+            if parts.len() >= 2 && parts[1] == "bytes" {
+                if let Some(b) = parse_num(parts[0]) { out.insert("tgmax_bytes".into(), b); }
+            }
+        } else if let Some(after) = r.strip_prefix("At t-end:") {
+            let parts: Vec<&str> = after.split_whitespace().collect();
+            if parts.len() >= 2 && parts[1] == "bytes" {
+                if let Some(b) = parse_num(parts[0]) { out.insert("tend_bytes".into(), b); }
+            }
+        }
+    }
+    out
+}
+
 /// Extracts inner benchmark timings from known WinRust bench output lines (stdout + stderr).
 pub fn parse_inner_timings(output: &str) -> BTreeMap<String, f64> {
     let mut out = BTreeMap::new();
@@ -290,6 +319,13 @@ mod tests {
         assert!((pm["picker_ready_ms"] - 12.0).abs() < 1e-6);
         assert!((pm["picker_listed_ms"] - 23.0).abs() < 1e-6);
         assert!((pm["picker_closed_ms"] - 35.0).abs() < 1e-6);
+
+        let dhat = "dhat: Total:     1,234,567 bytes in 42 blocks\ndhat: At t-gmax: 65,536 bytes in 2 blocks\ndhat: At t-end:  0 bytes in 0 blocks\n";
+        let hs = parse_dhat_summary(dhat);
+        assert_eq!(hs.get("total_bytes"), Some(&1_234_567));
+        assert_eq!(hs.get("total_blocks"), Some(&42));
+        assert_eq!(hs.get("tgmax_bytes"), Some(&65_536));
+        assert_eq!(hs.get("tend_bytes"), Some(&0));
     }
 
     // Protects prebuild execution against hanging indefinitely on a stalled Cargo lock or build script.

@@ -331,6 +331,7 @@ fn phase2_controls_templates_baseline_guard_redaction_and_compat() {
         &["run", "--case", "self-probe", "--affinity", "0"][..],
         &["run", "--case", "self-probe", "--priority", "bogus"][..],
         &["run", "--case", "self-probe", "--profile", "bogus"][..],
+        &["run", "--case", "self-probe", "--profile-retain", "bogus"][..],
         &["run", "--case", "self-probe", "--template", "bogus"][..],
         &["run", "--case", "self-probe", "--runner", "bogus"][..],
         &["run", "--case", "self-probe", "--timeout-scale", "0"][..],
@@ -339,4 +340,31 @@ fn phase2_controls_templates_baseline_guard_redaction_and_compat() {
         assert_eq!(c, 2, "expected exit 2 for {bad:?}");
         assert!(out.is_empty());
     }
+}
+
+// Protects Phase 3 hyperfine profiling, doctor sccache/tool probes, and opt-in timings flags.
+// Detects missing hyperfine stats conversion or broken --profile-keep-target/--profile-retain flags.
+// Needs: temp dir, hyperfine. Breadcrumb: tools/winrust-bench/src/profiler/extra.rs.
+#[test]
+fn phase3_hyperfine_and_doctor_tool_probes_work() {
+    let tmp = TempDir::new("phase3");
+    let (dc, dout, derr) = run_cli(&["doctor", "--format", "json"]);
+    assert_eq!(dc, 0, "stderr: {derr}");
+    let dv: Value = serde_json::from_str(&dout).unwrap();
+    assert!(dv["host"]["tools"]["cargo-flamegraph"].is_boolean());
+    assert!(dv["host"]["tools"]["cargo-audit"].is_boolean());
+    assert!(dv["host"]["tools"]["cargo-deny"].is_boolean());
+
+    let (hc, hout, herr) = run_cli(&[
+        "run", "--case", "self-probe", "--iterations", "2", "--warmup", "1",
+        "--profile", "hyperfine", "--profile-dir", &tmp.0.to_string_lossy(),
+        "--profile-retain", "1", "--format", "json",
+    ]);
+    assert_eq!(hc, 0, "stderr: {herr}");
+    let hv: Value = serde_json::from_str(&hout).unwrap();
+    let prof = &hv["results"][0]["profile"];
+    assert_eq!(prof["mode"], "hyperfine");
+    assert_eq!(prof["status"], "PASS");
+    assert!(prof["median_ms"].as_f64().is_some_and(|m| m >= 100.0));
+    assert!(prof["artifact_size_bytes"].as_u64().is_some_and(|n| n > 0));
 }

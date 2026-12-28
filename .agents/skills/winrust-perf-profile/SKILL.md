@@ -19,6 +19,8 @@ Prefer the pure-Rust harness ([test-bench-architecture.md](../../../docs/agents/
 cargo run --locked -p winrust-bench -- doctor --format json
 cargo run --locked -p winrust-bench -- run --case bench-search-exclusions --iterations 5 --warmup 1 --template compact-llm
 cargo run --locked -p winrust-bench -- run --case bench-search-exclusions --iterations 2 --warmup 1 --profile llvm-lines --template pr-summary
+cargo run --locked -p winrust-bench -- run --case self-probe --iterations 3 --warmup 1 --profile hyperfine --template compact-llm
+cargo run --locked -p winrust-bench -- run --case self-probe --iterations 1 --profile timings --profile-retain 3
 cargo run --locked -p winrust-bench -- run --case self-probe --iterations 5 --warmup 1 --cooldown-ms 20 --update-baseline target/baseline.json
 cargo run --locked -p winrust-bench -- compare target/baseline.json target/candidate.json --max-latency-pct 10 --max-ram-pct 10
 ```
