@@ -1,5 +1,11 @@
 # topbar
 
+Use `flyout_guard()` from [the flyout tests](src/fly/tests.rs) in tests that open or close
+a flyout or write `START_HW` or `FLY_HW`. Even a menu callback with no local window can
+clear another test's handle through [detach_active](src/fly/panel.rs). To exercise these
+interactions in one process, run `cargo test --locked -p topbar --bin topbar -- fly::tests:: --test-threads=8`.
+Keep the parallel run alongside the isolated cases.
+
 The taskbar replacement. `main.rs` declares modules, Win+X tables, and `main`, while `bar_state.rs`, `layout_state.rs`, `bar_proc.rs`, `bar_timer.rs`, `bar_input.rs`, `bar_click.rs`, and `startup.rs` hold the bar's core state, dispatch, and startup loop; `fly/mod.rs` is the flyouts (Start, Wi-Fi, volume, calendar). Do not start the bar to try a change unless asked: it hides the Windows taskbar. Test with `scripts\check.ps1 -p topbar`.
 
 | File under `src/` | What |
