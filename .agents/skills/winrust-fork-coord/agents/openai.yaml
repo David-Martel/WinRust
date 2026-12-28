@@ -1,0 +1,7 @@
+interface:
+  display_name: "WinRust Fork & Coord"
+  short_description: "Coordinate agents on agent-bus and sync upstream safely"
+  default_prompt: "Use $winrust-fork-coord to coordinate scope on agent-bus and prepare a fork branch."
+
+policy:
+  allow_implicit_invocation: true

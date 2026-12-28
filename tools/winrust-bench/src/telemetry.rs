@@ -5,6 +5,7 @@ use std::{
     path::Path,
     process::{Command, Stdio},
     ptr,
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::{Duration, Instant},
 };
@@ -33,6 +34,7 @@ unsafe extern "system" {
 const GR_GDIOBJECTS: u32 = 0;
 const GR_USEROBJECTS: u32 = 1;
 const MAX_CAPTURE_BYTES: usize = 256 * 1024;
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL_MS: u32 = 15;
 
 struct OwnedHandle(HANDLE);
@@ -50,6 +52,7 @@ pub struct Sample {
     pub exit_code: Option<i32>,
     pub timed_out: bool,
     pub job_object_used: bool,
+    pub output_drain_timed_out: bool,
     pub wall_ms: f64,
     pub cpu_user_ms: Option<f64>,
     pub cpu_kernel_ms: Option<f64>,
@@ -172,26 +175,55 @@ fn sample_final(h: HANDLE, job: Option<HANDLE>, sample: &mut Sample) {
     }
 }
 
-fn read_bounded(mut stream: impl Read + Send + 'static) -> thread::JoinHandle<String> {
+struct BoundedReader {
+    buf: Arc<Mutex<Vec<u8>>>,
+    done: mpsc::Receiver<()>,
+}
+
+impl BoundedReader {
+    fn drain(self, deadline: Instant) -> (String, bool) {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        let timed_out = matches!(self.done.recv_timeout(rem), Err(mpsc::RecvTimeoutError::Timeout));
+        let bytes = self.buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        (String::from_utf8_lossy(&bytes).into_owned(), timed_out)
+    }
+}
+
+fn read_bounded(mut stream: impl Read + Send + 'static, max_bytes: usize) -> BoundedReader {
+    let buf = Arc::new(Mutex::new(Vec::new()));
+    let buf_bg = Arc::clone(&buf);
+    let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let mut buf = Vec::new();
         let mut chunk = [0u8; 4096];
         loop {
             match stream.read(&mut chunk) {
                 Ok(0) | Err(_) => break,
                 Ok(n) => {
-                    let room = MAX_CAPTURE_BYTES.saturating_sub(buf.len());
+                    let mut guard = buf_bg.lock().unwrap_or_else(|e| e.into_inner());
+                    let room = max_bytes.saturating_sub(guard.len());
                     if room > 0 {
-                        buf.extend_from_slice(&chunk[..n.min(room)]);
+                        guard.extend_from_slice(&chunk[..n.min(room)]);
                     }
                 }
             }
         }
-        String::from_utf8_lossy(&buf).into_owned()
-    })
+        let _ = tx.send(());
+    });
+    BoundedReader { buf, done: rx }
 }
 
 pub fn run_once(program: &str, args: &[String], cwd: &Path, timeout_secs: u64, envs: &[(&str, String)]) -> io::Result<Sample> {
+    run_once_with_limit(program, args, cwd, timeout_secs, envs, MAX_CAPTURE_BYTES)
+}
+
+pub fn run_once_with_limit(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    timeout_secs: u64,
+    envs: &[(&str, String)],
+    max_capture_bytes: usize,
+) -> io::Result<Sample> {
     use std::os::windows::io::AsRawHandle;
     let job = create_kill_job();
     let start = Instant::now();
@@ -206,8 +238,8 @@ pub fn run_once(program: &str, args: &[String], cwd: &Path, timeout_secs: u64, e
         // SAFETY: Both `j.0` and `h` are valid handles for the duration of this call.
         unsafe { AssignProcessToJobObject(j.0, h) != 0 }
     });
-    let stdout_rx = child.stdout.take().map(read_bounded);
-    let stderr_rx = child.stderr.take().map(read_bounded);
+    let stdout_rx = child.stdout.take().map(|s| read_bounded(s, max_capture_bytes));
+    let stderr_rx = child.stderr.take().map(|s| read_bounded(s, max_capture_bytes));
 
     let mut sample = Sample { job_object_used: assigned, ..Default::default() };
     sample_live(h, &mut sample);
@@ -240,8 +272,26 @@ pub fn run_once(program: &str, args: &[String], cwd: &Path, timeout_secs: u64, e
     let status = child.wait()?;
     sample.wall_ms = start.elapsed().as_secs_f64() * 1000.0;
     sample.exit_code = status.code();
-    sample.stdout = stdout_rx.and_then(|t| t.join().ok()).unwrap_or_default();
-    sample.stderr = stderr_rx.and_then(|t| t.join().ok()).unwrap_or_default();
+    // Terminate any lingering descendants and close the kill-on-close Job Object BEFORE draining
+    // stdio readers so an inherited pipe cannot block EOF past child exit.
+    if assigned {
+        if let Some(j) = &job {
+            // SAFETY: Direct child has already exited; terminate remaining tree members before closing pipes.
+            unsafe { TerminateJobObject(j.0, 0) };
+        }
+    }
+    drop(job);
+    let drain_deadline = Instant::now() + DRAIN_TIMEOUT;
+    if let Some(rx) = stdout_rx {
+        let (text, timed_out) = rx.drain(drain_deadline);
+        sample.stdout = text;
+        sample.output_drain_timed_out |= timed_out;
+    }
+    if let Some(rx) = stderr_rx {
+        let (text, timed_out) = rx.drain(drain_deadline);
+        sample.stderr = text;
+        sample.output_drain_timed_out |= timed_out;
+    }
     Ok(sample)
 }
 
@@ -268,5 +318,27 @@ mod tests {
         assert!(s.peak_working_set_kib.is_some_and(|k| k > 0));
         assert!(s.handles.is_some_and(|h| h > 0), "expected live handle count > 0, got {:?}", s.handles);
         assert!(harness_cpu_ms().is_some());
+    }
+
+    // Protects run_once against hanging when a descendant inherits stdout and outlives the child.
+    // Detects joining output readers before closing/terminating the child Job Object.
+    // Needs: PowerShell (`pwsh`). Breadcrumb: tools/winrust-bench/src/telemetry.rs.
+    #[test]
+    fn descendant_inheriting_stdout_does_not_hang_run_once() {
+        let start = Instant::now();
+        let s = run_once(
+            "pwsh",
+            &[
+                "-NoProfile".into(),
+                "-Command".into(),
+                "Start-Process -NoNewWindow -FilePath pwsh -ArgumentList '-NoProfile','-Command','Start-Sleep -Seconds 15'; Write-Output 'parent-done'".into(),
+            ],
+            Path::new("."),
+            10,
+            &[],
+        ).expect("spawn parent pwsh");
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_secs(6), "run_once hung waiting on descendant pipe: {elapsed:?}");
+        assert!(s.stdout.contains("parent-done"));
     }
 }

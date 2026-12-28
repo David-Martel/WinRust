@@ -172,7 +172,8 @@ fn execute_case(case: &CaseEntry, catalog: &Catalog, repo_root: &Path, opts: &Ru
         return empty_result(case, "SKIP", "dry-run requested; command not executed".into(), opts);
     }
     let (prog, binary_bytes) = if let Some(spec) = case.prebuild.as_ref() {
-        match prebuild::resolve_executable(spec, repo_root, job_cap) {
+        let prebuild_timeout = case.timeout_secs.max(120);
+        match prebuild::resolve_executable(spec, repo_root, job_cap, prebuild_timeout) {
             Ok((exe, len)) => (exe.to_string_lossy().into_owned(), Some(len)),
             Err(e) => return empty_result(case, "FAIL", e, opts),
         }

@@ -153,5 +153,63 @@ fn invalid_flag_returns_exit_code_2_with_empty_stdout() {
     let (code, stdout, stderr) = run_cli(&["doctor", "--no-such-flag"]);
     assert_eq!(code, 2);
     assert!(stdout.is_empty());
-    assert!(stderr.contains("unknown flag"));
+    assert!(stderr.contains("--no-such-flag"));
+}
+
+// Protects localized Markdown/CLI output while keeping JSON keys and status codes language-independent.
+// Detects hardcoded English in human output or translated JSON schema fields.
+// Needs: temp dir (`WINRUST_TEST_ROOT`, debug build only). Breadcrumb: tools/winrust-bench/src/report.rs.
+#[test]
+fn human_output_follows_lang_file_while_json_stays_language_independent() {
+    let tmp = TempDir::new("i18n");
+    let dir = tmp.0.join("WinRust");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("lang.txt"), "ru").unwrap();
+
+    let run_with_lang = |args: &[&str]| {
+        let out = Command::new(bin())
+            .env("WINRUST_TEST_ROOT", &tmp.0)
+            .args(args)
+            .output()
+            .expect("execute winrust-bench with WINRUST_TEST_ROOT");
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+
+    let (c_md, md_out, _) = run_with_lang(&["doctor", "--format", "markdown"]);
+    assert_eq!(c_md, 0);
+    assert!(md_out.contains("Профиль хоста"), "expected Russian heading, got: {md_out}");
+
+    let (c_json, json_out, _) = run_with_lang(&["run", "--case", "vm-install-rollback", "--format", "json"]);
+    assert_eq!(c_json, 3);
+    let v: Value = serde_json::from_str(&json_out).unwrap();
+    assert_eq!(v["schema"], "winrust.harness.v1");
+    assert_eq!(v["results"][0]["status"], "SKIP");
+
+    let (c_help, help_out, _) = run_with_lang(&["--help"]);
+    assert_eq!(c_help, 0);
+    assert!(help_out.contains("Использование:"), "expected Russian usage, got: {help_out}");
+}
+
+// Protects CLI subprocess runs from hanging when a grandchild inherits stdout and outlives its parent.
+// Detects closing/joining readers before terminating the Job Object.
+// Needs: none. Breadcrumb: tools/winrust-bench/src/telemetry.rs.
+#[test]
+fn probe_spawn_sleeper_helper_exits_promptly_under_runner() {
+    let tmp = TempDir::new("descendant");
+    let cat = tmp.0.join("desc.json");
+    fs::write(
+        &cat,
+        r#"{"schema":"winrust.catalog.v1","targets":[{"id":"t","component":"c","windows_target":"w","parity":"partial"}],"cases":[{"id":"spawner","target_id":"t","lane":"bench","tier":"fast","description":"spawn sleeper","program":"SELF","args":["--probe-spawn-sleeper","4000"],"cwd":".","timeout_secs":10,"requires_admin":false,"requires_live_vm":false,"expect":{"output_contains":["winrust-bench parent done"]}}]}"#,
+    ).unwrap();
+    let start = std::time::Instant::now();
+    let (code, stdout, stderr) = run_cli(&["run", "--catalog", &cat.to_string_lossy(), "--allow-custom-catalog", "--format", "json"]);
+    let elapsed = start.elapsed();
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(elapsed < std::time::Duration::from_secs(3), "harness waited on grandchild pipe: {elapsed:?}");
+    let v: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(v["results"][0]["status"], "PASS");
 }

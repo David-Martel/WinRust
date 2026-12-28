@@ -1,0 +1,7 @@
+interface:
+  display_name: "WinRust Perf & Profile"
+  short_description: "Benchmark, sample, and optimize WinRust hot paths and builds"
+  default_prompt: "Use $winrust-perf-profile to benchmark this change and report before/after medians."
+
+policy:
+  allow_implicit_invocation: true

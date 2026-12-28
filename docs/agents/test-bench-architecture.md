@@ -116,7 +116,7 @@ To add a new replacement target or test adapter:
 1. Add the target entry to [`tools/winrust-bench/targets.json`](../../tools/winrust-bench/targets.json) with unique `id`, `component`, `windows_target`, `parity`, `implemented_capabilities`, `missing_capabilities`, and optional positive `budgets`.
 2. Add one or more cases with explicit `lane`, `tier`, `cwd`, positive `timeout_secs`, `requires_admin`, `requires_live_vm` (`true` for `e2e-vm`), and either `prebuild` (for test binaries) or argv `program`/`args`.
 3. Add `expect` assertions (`exact_tests_passed`, `min_tests_passed`, `output_contains`) so zero-test selectors or truncated outputs fail loudly.
-4. Annotate every new test selector with `Protects`, `Detects`, `Needs`, and `Breadcrumb` comments (see the `winrust-test-verify` skill in [PR #6](https://github.com/David-Martel/WinRust/pull/6)).
+4. Annotate every new test selector with `Protects`, `Detects`, `Needs`, and `Breadcrumb` comments (see the [`winrust-test-verify`](../../.agents/skills/winrust-test-verify/SKILL.md) skill).
 5. Prove each new check fails on an intentionally broken or slower input before relying on it.
 6. Run `pwsh -NoProfile -File scripts/check.ps1 -p winrust-bench`.
 
@@ -130,4 +130,4 @@ Phase 2 adapters prioritize read-only, deterministic synthetic fixtures (exact c
 - Tools & Media lane: `wintools`, `photoview`, and `winrust-picker` latency, handle-leak, and GDI/USER object ceilings.
 - CI & Cross-Repo lane: baseline artifact diffing and extracting the WinRust-agnostic telemetry/budget core for sibling Rust repositories.
 
-Related documentation: [`build-and-test.md`](build-and-test.md), [`qa.md`](qa.md), [`windows-internals-and-hdd.md`](windows-internals-and-hdd.md), [`ADR-0001`](../adr/0001-module-size-and-structure.md), and the cross-agent skills guide in [PR #6](https://github.com/David-Martel/WinRust/pull/6).
+Related documentation: [`build-and-test.md`](build-and-test.md), [`qa.md`](qa.md), [`windows-internals-and-hdd.md`](windows-internals-and-hdd.md), [`ADR-0001`](../adr/0001-module-size-and-structure.md), and [`skills-and-tooling.md`](skills-and-tooling.md).

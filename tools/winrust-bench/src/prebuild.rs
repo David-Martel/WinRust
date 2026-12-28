@@ -1,13 +1,14 @@
 //! Cargo JSON `--no-run` prebuilder and test/benchmark output parsers.
-use crate::catalog::PrebuildSpec;
+use crate::{catalog::PrebuildSpec, telemetry};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
     env,
     fs,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
 };
+
+const MAX_PREBUILD_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
 
 pub fn resolve_cargo_exe() -> String {
     env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned())
@@ -45,43 +46,54 @@ pub fn parse_artifact_executable(stdout: &str, target_kind: &str, target_name: &
     }
 }
 
-/// Prebuilds a test binary once using `--locked --no-run --message-format=json` and returns `(exe_path, exact_bytes)`.
-pub fn resolve_executable(spec: &PrebuildSpec, repo_root: &Path, jobs: usize) -> Result<(PathBuf, u64), String> {
-    let cargo = resolve_cargo_exe();
-    let mut cmd = Command::new(&cargo);
-    cmd.arg("test").arg("--locked").arg("--no-run").arg("--message-format=json");
+fn build_cargo_args(spec: &PrebuildSpec, repo_root: &Path) -> Result<Vec<String>, String> {
+    let mut args = vec!["test".into(), "--locked".into(), "--no-run".into(), "--message-format=json".into()];
     if let Some(m) = spec.manifest_path.as_deref() {
-        cmd.arg("--manifest-path").arg(repo_root.join(m));
+        args.push("--manifest-path".into());
+        args.push(repo_root.join(m).to_string_lossy().into_owned());
     }
     if let Some(p) = spec.package.as_deref() {
-        cmd.arg("-p").arg(p);
+        args.push("-p".into());
+        args.push(p.to_owned());
     }
     if let Some(prof) = spec.profile.as_deref() {
         if prof == "release" {
-            cmd.arg("--release");
+            args.push("--release".into());
         } else {
-            cmd.arg("--profile").arg(prof);
+            args.push("--profile".into());
+            args.push(prof.to_owned());
         }
     }
     match spec.target_kind.as_str() {
-        "bin" => { cmd.arg("--bin").arg(&spec.target_name); }
-        "test" => { cmd.arg("--test").arg(&spec.target_name); }
-        "lib" => { cmd.arg("--lib"); }
+        "bin" => { args.push("--bin".into()); args.push(spec.target_name.clone()); }
+        "test" => { args.push("--test".into()); args.push(spec.target_name.clone()); }
+        "lib" => { args.push("--lib".into()); }
         other => return Err(format!("unsupported prebuild target_kind '{other}'")),
     }
-    cmd.args(&spec.extra_args);
-    cmd.current_dir(repo_root)
-        .env("CARGO_BUILD_JOBS", jobs.max(1).to_string())
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let output = cmd.output().map_err(|e| format!("failed to launch '{cargo}': {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !output.status.success() {
-        let tail: String = stderr.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
-        return Err(format!("prebuild failed ({:?}): {tail}", output.status.code()));
+    args.extend(spec.extra_args.iter().cloned());
+    Ok(args)
+}
+
+pub(crate) fn run_bounded_prebuild(program: &str, args: &[String], cwd: &Path, jobs: usize, timeout_secs: u64) -> Result<String, String> {
+    let envs = [("CARGO_BUILD_JOBS", jobs.max(1).to_string())];
+    let sample = telemetry::run_once_with_limit(program, args, cwd, timeout_secs, &envs, MAX_PREBUILD_CAPTURE_BYTES)
+        .map_err(|e| format!("failed to launch '{program}': {e}"))?;
+    if sample.timed_out {
+        return Err(format!("prebuild timed out after {timeout_secs}s"));
     }
+    if sample.exit_code != Some(0) {
+        let tail: String = sample.stderr.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
+        return Err(format!("prebuild failed ({:?}): {tail}", sample.exit_code));
+    }
+    Ok(sample.stdout)
+}
+
+/// Prebuilds a test binary once using `--locked --no-run --message-format=json` with a hard timeout
+/// and returns `(exe_path, exact_bytes)`.
+pub fn resolve_executable(spec: &PrebuildSpec, repo_root: &Path, jobs: usize, timeout_secs: u64) -> Result<(PathBuf, u64), String> {
+    let cargo = resolve_cargo_exe();
+    let args = build_cargo_args(spec, repo_root)?;
+    let stdout = run_bounded_prebuild(&cargo, &args, repo_root, jobs, timeout_secs.max(1))?;
     let exe = parse_artifact_executable(&stdout, &spec.target_kind, &spec.target_name)?;
     let meta = fs::metadata(&exe).map_err(|e| format!("prebuilt executable missing at {}: {e}", exe.display()))?;
     if !meta.is_file() {
@@ -203,6 +215,7 @@ pub fn parse_inner_timings(output: &str) -> BTreeMap<String, f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
     // Protects Cargo JSON artifact extraction against picking wrong or stale executables.
     // Detects missing profile.test filter, wrong target kind, or ambiguous matches.
@@ -241,5 +254,17 @@ mod tests {
         let hits = parse_search_hits(out);
         assert_eq!(hits.get("name_77"), Some(&(11110, 11110)));
         assert_eq!(hits.get("file"), Some(&(1499900, 1499900)));
+    }
+
+    // Protects prebuild execution against hanging indefinitely on a stalled Cargo lock or build script.
+    // Detects unguarded Command::output() blocking the entire harness queue.
+    // Needs: PowerShell (`pwsh`). Breadcrumb: tools/winrust-bench/src/prebuild.rs.
+    #[test]
+    fn bounded_prebuild_terminates_hung_subprocess_at_timeout() {
+        let start = Instant::now();
+        let args = vec!["-NoProfile".into(), "-Command".into(), "Start-Sleep -Seconds 15".into()];
+        let err = run_bounded_prebuild("pwsh", &args, Path::new("."), 1, 1).unwrap_err();
+        assert!(err.contains("timed out"), "unexpected error: {err}");
+        assert!(start.elapsed() < Duration::from_secs(6), "prebuild did not terminate promptly: {:?}", start.elapsed());
     }
 }

@@ -1,4 +1,4 @@
-//! JSON, JSONL, and Markdown renderers for `winrust.harness.v1`.
+//! JSON, JSONL, and localized Markdown renderers for `winrust.harness.v1`.
 use crate::{
     catalog::{CaseEntry, Catalog, Parity},
     compare::CompareRow,
@@ -53,6 +53,20 @@ fn default_scope_limits(allow_live_vm: bool) -> Vec<&'static str> {
     limits
 }
 
+fn localized_scope_limits(allow_live_vm: bool) -> Vec<&'static str> {
+    let mut limits = vec![
+        t!("Нет запуска на хосте ARM64", "No ARM64 host execution"),
+        t!("Нет проверки на нескольких физических мониторах", "No multi-monitor physical display test"),
+    ];
+    if !allow_live_vm {
+        limits.push(t!(
+            "Установка/удаление/откат в живой ВМ Windows 11 исключены (требуется разрешение человека + --allow-live-vm)",
+            "Live Windows 11 VM install/uninstall/rollback excluded (requires human authorization + --allow-live-vm)"
+        ));
+    }
+    limits
+}
+
 fn emit_json(v: &Value, fmt: Format) -> String {
     if fmt == Format::Jsonl {
         serde_json::to_string(v).unwrap_or_default()
@@ -67,10 +81,11 @@ pub fn render_doctor(host: &HostProfile, meta: &RunMetadata, fmt: Format) -> Str
             &json!({ "schema": SCHEMA_VERSION, "command": "doctor", "metadata": meta_json(meta), "host": host_json(host) }),
             fmt,
         ),
-        Format::Markdown => format!(
+        Format::Markdown => tf!(
+            "## Профиль хоста\n\n| Метрика | Значение |\n|---|---|\n| Логические ЦП | {} |\n| ОЗУ (доступно / всего) | {} / {} MiB |\n| Сборка Windows | {} |\n| Диск репозитория | {} ({}) |\n| Лимит воркеров диска | {} |\n| Ревизия Git | `{}` |\n| Rustc | `{}` ({}) |\n| sccache активен | {} |\n",
             "## Host Profile\n\n| Metric | Value |\n|---|---|\n| Logical CPUs | {} |\n| RAM (avail / total) | {} / {} MiB |\n| Windows build | {} |\n| Checkout drive | {} ({}) |\n| Media worker cap | {} |\n| Git rev | `{}` |\n| Rustc | `{}` ({}) |\n| sccache active | {} |\n",
             host.cpus, host.avail_ram_mib, host.total_ram_mib, host.windows_build,
-            host.drive.map_or_else(|| "unknown".into(), |c| format!("{c}:")),
+            host.drive.map_or_else(|| t!("неизвестно", "unknown").into(), |c| format!("{c}:")),
             host.media_kind, host.media_workers, meta.git_rev, meta.rustc_version, meta.arch, meta.sccache_active
         ),
     }
@@ -96,13 +111,18 @@ pub fn render_list(catalog: &Catalog, cases: &[&CaseEntry], fmt: Format) -> Stri
             fmt,
         ),
         Format::Markdown => {
-            let mut s = String::from("| Case | Target | Lane | Tier | Prebuild | VM | Description |\n|---|---|---|---|---|---|---|\n");
+            let mut s = String::from(t!(
+                "| Кейс | Цель | Поток | Уровень | Пресборка | ВМ | Описание |\n|---|---|---|---|---|---|---|\n",
+                "| Case | Target | Lane | Tier | Prebuild | VM | Description |\n|---|---|---|---|---|---|---|\n"
+            ));
+            let yes = t!("да", "yes");
+            let no = t!("нет", "no");
             for c in cases {
                 s.push_str(&format!(
                     "| `{}` | `{}` | `{}` | `{}` | {} | {} | {} |\n",
                     c.id, c.target_id, c.lane.as_str(), c.tier,
-                    if c.prebuild.is_some() { "yes" } else { "no" },
-                    if c.requires_live_vm { "yes" } else { "no" },
+                    if c.prebuild.is_some() { yes } else { no },
+                    if c.requires_live_vm { yes } else { no },
                     c.description
                 ));
             }
@@ -122,12 +142,17 @@ pub fn render_plan(host: &HostProfile, cases: &[&CaseEntry], max_jobs: Option<us
     match fmt {
         Format::Json | Format::Jsonl => emit_json(&json!({ "schema": SCHEMA_VERSION, "command": "plan", "host": host_json(host), "plan": items }), fmt),
         Format::Markdown => {
-            let mut s = String::from("| Case | Lane | Exclusive | Workers | VM gate |\n|---|---|---|---|---|\n");
+            let mut s = String::from(t!(
+                "| Кейс | Поток | Эксклюзивно | Воркеры | Шлюз ВМ |\n|---|---|---|---|---|\n",
+                "| Case | Lane | Exclusive | Workers | VM gate |\n|---|---|---|---|---|\n"
+            ));
             for c in cases {
                 s.push_str(&format!(
                     "| `{}` | `{}` | {} | {} | {} |\n",
-                    c.id, c.lane.as_str(), if c.lane.is_exclusive() { "yes" } else { "no" },
-                    plan_concurrency(host, c.lane, max_jobs), if c.requires_live_vm { "required" } else { "no" }
+                    c.id, c.lane.as_str(),
+                    if c.lane.is_exclusive() { t!("да", "yes") } else { t!("нет", "no") },
+                    plan_concurrency(host, c.lane, max_jobs),
+                    if c.requires_live_vm { t!("требуется", "required") } else { t!("нет", "no") }
                 ));
             }
             s
@@ -149,7 +174,10 @@ pub fn render_gaps(catalog: &Catalog, fmt: Format) -> String {
             fmt,
         ),
         Format::Markdown => {
-            let mut s = String::from("| Target ID | Parity | Windows Target | Open Gaps |\n|---|---|---|---|\n");
+            let mut s = String::from(t!(
+                "| ID цели | Паритет | Цель Windows | Открытые пробелы |\n|---|---|---|---|\n",
+                "| Target ID | Parity | Windows Target | Open Gaps |\n|---|---|---|---|\n"
+            ));
             for t in open {
                 s.push_str(&format!("| `{}` | `{}` | {} | {} |\n", t.id, t.parity.as_str(), t.windows_target, t.missing_capabilities.join("; ")));
             }
@@ -188,9 +216,13 @@ pub fn render_run(host: &HostProfile, meta: &RunMetadata, results: &[CaseResult]
         ),
         Format::Jsonl => results.iter().map(|r| serde_json::to_string(&result_json(r)).unwrap_or_default()).collect::<Vec<_>>().join("\n"),
         Format::Markdown => {
-            let opt_u = |v: Option<u64>| v.map_or_else(|| "n/a".into(), |n| n.to_string());
-            let opt_u32 = |v: Option<u32>| v.map_or_else(|| "n/a".into(), |n| n.to_string());
-            let mut s = String::from("| Case | Lane | Status | p50 ms | Inner ms | Peak WS KiB | Handles | Tests | Notes |\n|---|---|---|---:|---|---:|---:|---:|---|\n");
+            let na = t!("н/д", "n/a");
+            let opt_u = |v: Option<u64>| v.map_or_else(|| na.into(), |n| n.to_string());
+            let opt_u32 = |v: Option<u32>| v.map_or_else(|| na.into(), |n| n.to_string());
+            let mut s = String::from(t!(
+                "| Кейс | Поток | Статус | p50 мс | Внутр. мс | Пик WS KiB | Дескрипторы | Тесты | Примечания |\n|---|---|---|---:|---|---:|---:|---:|---|\n",
+                "| Case | Lane | Status | p50 ms | Inner ms | Peak WS KiB | Handles | Tests | Notes |\n|---|---|---|---:|---|---:|---:|---:|---|\n"
+            ));
             for r in results {
                 let inner = if r.inner_ms.is_empty() {
                     "-".into()
@@ -204,7 +236,7 @@ pub fn render_run(host: &HostProfile, meta: &RunMetadata, results: &[CaseResult]
                     r.reason.as_deref().unwrap_or("")
                 ));
             }
-            s.push_str(&format!("\nScope limits: {}\n", default_scope_limits(allow_live_vm).join("; ")));
+            s.push_str(&tf!("\nОграничения охвата: {}\n", "\nScope limits: {}\n", localized_scope_limits(allow_live_vm).join("; ")));
             s
         }
     }
@@ -225,7 +257,10 @@ pub fn render_compare(rows: &[CompareRow], fmt: Format) -> String {
             fmt,
         ),
         Format::Markdown => {
-            let mut s = String::from("| Case | Status | Base p50 ms | Cand p50 ms | Δ Lat % | Base WS KiB | Cand WS KiB | Δ RAM % | Notes |\n|---|---|---:|---:|---:|---:|---:|---:|---|\n");
+            let mut s = String::from(t!(
+                "| Кейс | Статус | База p50 мс | Канд. p50 мс | Δ лат. % | База WS KiB | Канд. WS KiB | Δ ОЗУ % | Примечания |\n|---|---|---:|---:|---:|---:|---:|---:|---|\n",
+                "| Case | Status | Base p50 ms | Cand p50 ms | Δ Lat % | Base WS KiB | Cand WS KiB | Δ RAM % | Notes |\n|---|---|---:|---:|---:|---:|---:|---:|---|\n"
+            ));
             for r in rows {
                 let fopt = |o: Option<f64>| o.map_or_else(|| "-".into(), |v| format!("{v:.2}"));
                 let uopt = |o: Option<u64>| o.map_or_else(|| "-".into(), |v| v.to_string());

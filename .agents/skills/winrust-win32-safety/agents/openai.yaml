@@ -1,0 +1,7 @@
+interface:
+  display_name: "WinRust Win32 Safety"
+  short_description: "Win32, COM, unsafe, elevated, and ADR-0001 guardrails"
+  default_prompt: "Use $winrust-win32-safety to review this Win32 or unsafe change against WinRust invariants."
+
+policy:
+  allow_implicit_invocation: true
