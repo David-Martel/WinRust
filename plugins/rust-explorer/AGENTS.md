@@ -2,6 +2,11 @@
 
 The file manager, Recycle Bin and desktop. `main.rs` wires modules, re-exports shared state and runs `main()`; `state.rs` holds shared types/TLS state, `wndproc/` holds the main window procedure, `wall.rs` paints desktop wallpaper, `main_helpers.rs` holds startup/fullscreen helpers, and `main_tests.rs` holds tests. Test with `scripts\check.ps1 -p rust-explorer`; look at it with `scripts\shot-window.ps1 rust-explorer out.png C:\Windows`.
 
+Tests that call `ImageList_Destroy` after destroying a list view must set `LVS_SHAREIMAGELISTS`
+before attaching the handle. Otherwise [Windows frees it with the control](https://learn.microsoft.com/en-us/windows/win32/controls/lvm-setimagelist).
+See the [grouped reload](src/ui/tests.rs) and [virtual grid](src/ui/range_sel.rs) fixtures and
+the [production list views](src/handlers/mod.rs). Check the live style before attachment and verify both cleanup calls.
+
 | Path under `src/` | What |
 |---|---|
 | `actions/` | open, new, rename, paste (`pasted.rs`: select what came), properties and ZIP handling (`mod.rs`, submodules; `as_admin.rs` = a new item where only an administrator may write; `opening.rs` = what Enter and a double click open). |
