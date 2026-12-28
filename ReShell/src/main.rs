@@ -21,7 +21,8 @@ fn main() -> std::process::ExitCode {
             0
         }
         _ => {
-            eprintln!("{}", log::USAGE);
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr().lock(), "{}", log::usage());
             eprintln!("{}", winrust_common::t!("usage: reshell saver on|off | hotkeys (default)", "usage: reshell saver on|off | hotkeys (default)", ar: "الاستخدام: reshell saver on|off | hotkeys (الافتراضي)", tw: "用法：reshell saver on|off | hotkeys（預設）", uk: "використання: reshell saver on|off | hotkeys (типово)", es: "uso: reshell saver on|off | hotkeys (predeterminado)", de: "Verwendung: reshell saver on|off | hotkeys (Standard)", pl: "użycie: reshell saver on|off | hotkeys (domyślnie)"));
             2
         }

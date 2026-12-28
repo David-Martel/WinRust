@@ -13,6 +13,8 @@ impl Fixture {
 impl Drop for Fixture {
     fn drop(&mut self) {
         let _ = fs::remove_file(self.path());
+        let _ = fs::remove_file(self.0.join("WinRust/lang.txt"));
+        let _ = fs::remove_dir(self.0.join("WinRust"));
         let _ = fs::remove_dir(&self.0);
     }
 }
@@ -41,6 +43,24 @@ fn filter_before_tail() -> std::io::Result<()> {
 #[test]
 fn fail_closed() -> std::io::Result<()> {
     let d = Fixture::new("errors")?;
+    // Only debug binaries read WINRUST_TEST_ROOT. Exercise both help paths without
+    // changing the installed language or starting ReShell's no-argument watchdog.
+    if cfg!(debug_assertions) {
+        let lang = d.0.join("WinRust");
+        fs::create_dir(&lang)?;
+        let choice = lang.join("lang.txt");
+        for (code, word) in [("fr", "FICHIER"), ("ja", "ファイル"), ("en", "FILE")] {
+            fs::write(&choice, code)?;
+            for verb in ["log", "unknown"] {
+                let result = Command::new(env!("CARGO_BIN_EXE_reshell"))
+                    .env("WINRUST_TEST_ROOT", &d.0).arg(verb).output()?;
+                assert_eq!(result.status.code(), Some(2));
+                assert!(result.stdout.is_empty());
+                let help = String::from_utf8_lossy(&result.stderr);
+                assert!(help.contains(&format!("reshell log {word} [--tail")), "{help}");
+            }
+        }
+    }
     for flags in [&["--other"][..], &["--tail"], &["--tail", "1001"], &["--tail", "-1"],
         &["--contains"], &["--tail", "1", "--tail", "2"], &["--contains", "x", "--contains", "y"]] {
         let out = run(&d.path(), flags)?;

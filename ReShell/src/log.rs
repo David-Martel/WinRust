@@ -65,13 +65,31 @@ fn read(path: &Path, opts: Options<'_>) -> io::Result<()> {
     filter(BufReader::new(file.take(info.len())), opts, io::BufWriter::new(io::stdout().lock()))
 }
 
-pub(super) const USAGE: &str = "reshell log FILE [--tail 0..1000] [--contains TEXT]";
+pub(super) fn usage() -> &'static str {
+    winrust_common::t!(
+        "reshell log ФАЙЛ [--tail 0..1000] [--contains ТЕКСТ]",
+        "reshell log FILE [--tail 0..1000] [--contains TEXT]",
+        ar: "reshell log ملف [--tail 0..1000] [--contains نص]",
+        cs: "reshell log SOUBOR [--tail 0..1000] [--contains TEXT]",
+        de: "reshell log DATEI [--tail 0..1000] [--contains TEXT]",
+        es: "reshell log ARCHIVO [--tail 0..1000] [--contains TEXTO]",
+        fr: "reshell log FICHIER [--tail 0..1000] [--contains TEXTE]",
+        ja: "reshell log ファイル [--tail 0..1000] [--contains テキスト]",
+        ko: "reshell log 파일 [--tail 0..1000] [--contains 텍스트]",
+        pl: "reshell log PLIK [--tail 0..1000] [--contains TEKST]",
+        pt: "reshell log ARQUIVO [--tail 0..1000] [--contains TEXTO]",
+        tr: "reshell log DOSYA [--tail 0..1000] [--contains METİN]",
+        tw: "reshell log 檔案 [--tail 0..1000] [--contains 文字]",
+        uk: "reshell log ФАЙЛ [--tail 0..1000] [--contains ТЕКСТ]",
+        zh: "reshell log 文件 [--tail 0..1000] [--contains 文本]",
+    )
+}
 
 pub(super) fn run(mut args: impl Iterator<Item = std::ffi::OsString>) -> i32 {
     let path = args.next();
     let flags = args.map(|s| s.into_string().ok()).collect::<Option<Vec<_>>>();
     let (Some(path), Some(opts)) = (path, flags.as_deref().and_then(parse)) else {
-        let _ = writeln!(io::stderr().lock(), "{USAGE}");
+        let _ = writeln!(io::stderr().lock(), "{}", usage());
         return 2;
     };
     match read(Path::new(&path), opts) {
