@@ -200,7 +200,8 @@ fn execute(args: &[String]) -> Result<ExitCode, (ExitCode, String)> {
         "doctor" => {
             let host = resources::probe_host(&cwd);
             let meta = resources::probe_metadata(&cwd, telemetry::harness_cpu_ms(), ReproContext::default());
-            println!("{}", report::redact_text(&report::render_doctor(&host, &meta, flags.fmt), &cwd, flags.redact_paths));
+            let redact_root = flags.redact_paths.then_some(cwd.as_path());
+            println!("{}", report::render_doctor(&host, &meta, flags.fmt, redact_root));
             Ok(ExitCode::SUCCESS)
         }
         "list" => {
@@ -254,11 +255,17 @@ fn execute(args: &[String]) -> Result<ExitCode, (ExitCode, String)> {
             }
             let rendered = report::render_run(&host, &meta, &results, opts.allow_live_vm, flags.fmt, flags.template, redact_root);
             let json = report::render_run(&host, &meta, &results, opts.allow_live_vm, Format::Json, flags.template, redact_root);
+            let same_dest = match (flags.out.as_deref(), flags.update_baseline.as_deref()) {
+                (Some(o), Some(b)) => fs::canonicalize(o).ok().zip(fs::canonicalize(b).ok()).is_some_and(|(a, c)| a == c) || o == b,
+                _ => false,
+            };
             if let Some(out) = flags.out.as_deref() {
-                fs::write(out, &json).map_err(|e| bad(tf!("не удалось записать {}: {}", "failed to write {}: {}", out.display(), e)))?;
+                write_atomic(out, &json).map_err(|e| bad(tf!("не удалось записать {}: {}", "failed to write {}: {}", out.display(), e)))?;
             }
             if let Some(base_path) = flags.update_baseline.as_deref() {
-                write_atomic(base_path, &json).map_err(bad)?;
+                if !same_dest {
+                    write_atomic(base_path, &json).map_err(bad)?;
+                }
             }
             println!("{rendered}");
             let any_fail = results.iter().any(|r| matches!(r.status, "FAIL" | "REGRESSION"));

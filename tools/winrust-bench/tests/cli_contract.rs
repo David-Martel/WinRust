@@ -253,9 +253,11 @@ fn phase2_controls_templates_baseline_guard_redaction_and_compat() {
     assert!(llm_out.contains("VERDICT: pass=1 fail=0 skip=0"));
     assert!(llm_out.contains("SCOPE_LIMITS:"));
 
-    // Verify pr-summary (overwriting existing baseline atomically) and detailed-md templates render cleanly.
+    // Verify pr-summary (atomically overwriting aliased --out/--update-baseline on PASS) and detailed-md render cleanly.
+    let baseline_dot = tmp.0.join(".").join("baseline.json");
     let (pr_code, pr_out, pr_err) = run_cli(&[
         "run", "--case", "self-probe", "--iterations", "1", "--template", "pr-summary",
+        "--out", &baseline_dot.to_string_lossy(),
         "--update-baseline", &baseline.to_string_lossy(),
     ]);
     assert_eq!(pr_code, 0, "stderr: {pr_err}");

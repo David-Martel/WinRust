@@ -81,6 +81,7 @@ fn push_cargo_target_args(args: &mut Vec<String>, case: &CaseEntry, repo_root: &
                     }
                 }
                 "--workspace" => { args.push("--workspace".into()); found = true; }
+                "--all-targets" if include_target => args.push("--all-targets".into()),
                 "--features" => {
                     if let Some(val) = case.args.get(i + 1) { args.push("--features".into()); args.push(val.clone()); i += 1; }
                 }
@@ -150,7 +151,7 @@ fn run_samply(
         binary_sha256: pe::sha256_file(exe_path),
         wall_ms: Some(sample.wall_ms),
         total_lines: None, total_copies: None, file_bytes: None, text_bytes: None,
-        coverage_line_pct: None, coverage_region_pct: None, coverage_fn_pct: None, hotspots: Vec::new(),
+        coverage_scope: None, coverage_line_pct: None, coverage_region_pct: None, coverage_fn_pct: None, hotspots: Vec::new(),
     }
 }
 
@@ -198,7 +199,7 @@ pub fn run_profile(
                         message: total_lines.is_none().then(|| "no (TOTAL) line found in cargo llvm-lines output".into()),
                         artifact_path: None, syms_path: None, pdb_path: None, pdb_sha256: None, binary_sha256: None,
                         wall_ms: Some(wall_ms), total_lines, total_copies, file_bytes: None, text_bytes: None,
-                        coverage_line_pct: None, coverage_region_pct: None, coverage_fn_pct: None, hotspots,
+                        coverage_scope: None, coverage_line_pct: None, coverage_region_pct: None, coverage_fn_pct: None, hotspots,
                     }
                 }
                 Err(r) => *r,
@@ -217,7 +218,7 @@ pub fn run_profile(
                         message: file_bytes.is_none().then(|| "no JSON summary found in cargo bloat output".into()),
                         artifact_path: None, syms_path: None, pdb_path: None, pdb_sha256: None, binary_sha256: None,
                         wall_ms: Some(wall_ms), total_lines: None, total_copies: None, file_bytes, text_bytes,
-                        coverage_line_pct: None, coverage_region_pct: None, coverage_fn_pct: None, hotspots,
+                        coverage_scope: None, coverage_line_pct: None, coverage_region_pct: None, coverage_fn_pct: None, hotspots,
                     }
                 }
                 Err(r) => *r,
@@ -240,17 +241,23 @@ pub fn run_profile(
                         artifact_path: ok.then(|| html.to_string_lossy().into_owned()),
                         syms_path: None, pdb_path: None, pdb_sha256: None, binary_sha256: None,
                         wall_ms: Some(wall_ms), total_lines: None, total_copies: None, file_bytes: None, text_bytes: None,
-                        coverage_line_pct: None, coverage_region_pct: None, coverage_fn_pct: None, hotspots: Vec::new(),
+                        coverage_scope: None, coverage_line_pct: None, coverage_region_pct: None, coverage_fn_pct: None, hotspots: Vec::new(),
                     }
                 }
                 Err(r) => *r,
             }
         }
         ProfileMode::LlvmCov => {
+            if case.args.iter().any(|a| a == "--ignored") || case.lane == crate::catalog::Lane::E2eIsolated {
+                return Some(ProfileReport::unavailable(mode, require_tools, format!(
+                    "llvm-cov skipped for case '{}': isolated/ignored selectors are not auto-executed under coverage", case.id
+                )));
+            }
             let mut args = vec!["llvm-cov".into(), "--locked".into(), "--json".into(), "--summary-only".into()];
-            if let Err(e) = push_cargo_target_args(&mut args, case, repo_root, false, false) {
+            if let Err(e) = push_cargo_target_args(&mut args, case, repo_root, true, true) {
                 return Some(ProfileReport::unavailable(mode, require_tools, e));
             }
+            let scope = if args.iter().any(|a| matches!(a.as_str(), "--bin" | "--lib" | "--test")) { "target" } else { "package" };
             match run_cargo_tool(mode, "cargo-llvm-cov", args, repo_root, timeout_secs, jobs, require_tools) {
                 Ok((out, wall_ms)) => {
                     let (line_p, reg_p, fn_p) = parse::parse_llvm_cov_summary(&out);
@@ -259,7 +266,7 @@ pub fn run_profile(
                         message: line_p.is_none().then(|| "no coverage totals found in cargo llvm-cov output".into()),
                         artifact_path: None, syms_path: None, pdb_path: None, pdb_sha256: None, binary_sha256: None,
                         wall_ms: Some(wall_ms), total_lines: None, total_copies: None, file_bytes: None, text_bytes: None,
-                        coverage_line_pct: line_p, coverage_region_pct: reg_p, coverage_fn_pct: fn_p, hotspots: Vec::new(),
+                        coverage_scope: Some(scope), coverage_line_pct: line_p, coverage_region_pct: reg_p, coverage_fn_pct: fn_p, hotspots: Vec::new(),
                     }
                 }
                 Err(r) => *r,
@@ -292,6 +299,9 @@ mod tests {
         let mut out = Vec::new();
         push_cargo_target_args(&mut out, &mk_case("unit-topbar", "cargo", vec!["test", "--locked", "-p", "topbar"]), Path::new("."), true, true).unwrap();
         assert_eq!(out, vec!["-p", "topbar"]);
+        let mut all_t = Vec::new();
+        push_cargo_target_args(&mut all_t, &mk_case("fc", "cargo", vec!["check", "--locked", "-p", "photoview", "--all-targets"]), Path::new("."), true, true).unwrap();
+        assert_eq!(all_t, vec!["-p", "photoview", "--all-targets"]);
         assert!(push_cargo_target_args(&mut Vec::new(), &mk_case("deps", "pwsh", vec!["-File", "x.ps1"]), Path::new("."), true, true).is_err());
     }
 }

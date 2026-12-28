@@ -138,14 +138,17 @@ fn emit_json(mut v: Value, fmt: Format, redact_root: Option<&Path>) -> String {
     if fmt == Format::Jsonl { serde_json::to_string(&v).unwrap_or_default() } else { serde_json::to_string_pretty(&v).unwrap_or_default() }
 }
 
-pub fn render_doctor(host: &HostProfile, meta: &RunMetadata, fmt: Format) -> String {
+pub fn render_doctor(host: &HostProfile, meta: &RunMetadata, fmt: Format, redact_root: Option<&Path>) -> String {
     match fmt {
         Format::Json | Format::Jsonl => emit_json(
             json!({ "schema": SCHEMA_VERSION, "command": "doctor", "metadata": meta_json(meta), "host": host_json(host) }),
             fmt,
-            None,
+            redact_root,
         ),
-        Format::Markdown => templates::render_doctor_md(host, meta),
+        Format::Markdown => {
+            let md = templates::render_doctor_md(host, meta);
+            match redact_root { Some(root) => redact_text(&md, root, true), None => md }
+        }
     }
 }
 

@@ -63,18 +63,18 @@ All additive Phase 2 fields keep `schema: "winrust.harness.v1"` backward-compati
 
 Each `run` report includes:
 
-- `metadata`: `git_rev`, `rustc_version`, `arch`, `sccache_active`, `harness_cpu_ms`, and `reproducibility` (`catalog_sha256`, `cargo_build_jobs`, `affinity_mask`, `priority`, `cooldown_ms`, `profile_mode`, `runner_mode`, `iterations`, `warmup`, `redact_paths`, `deterministic_sort`).
+- `metadata`: `git_rev`, `rustc_version`, `arch`, `sccache_active`, `harness_cpu_ms`, and `reproducibility` (`catalog_sha256`, `requested_jobs`, `requested_affinity_mask`, `requested_priority`, `cooldown_ms`, `profile_mode`, `runner_mode`, `iterations`, `warmup`, `redact_paths`, `deterministic_sort`).
 - `host`: CPU count, RAM MiB, Windows build, drive letter, media kind, media worker cap, and `tools` availability map.
 - `scope_limits`: explicit list of surfaces **not** measured by the run.
 - `results[]`:
-  - Identity & status: `id`, `target_id`, `lane`, `status`, `reason`, `iterations`, `sample_count`, `warmup`, `percentiles_descriptive_only` (`sample_count < 20`), `job_object_used`, `output_drain_timed_out`.
+  - Identity & status: `id`, `target_id`, `lane`, `status`, `reason`, `iterations`, `sample_count`, `warmup`, `percentiles_descriptive_only` (`sample_count < 20`), `job_object_used`, `affinity_applied`, `priority_applied`, `effective_jobs`, `output_drain_timed_out`.
   - Latency & stability (`wall_ms`): `min`, `p25`, `p50`, `p75`, `p95`, `p99`, `max`, `mean`, `stddev`, `iqr`, `cv_pct`, `outlier_count` (Tukey 1.5x IQR fences), `high_variance` (`n >= 3 && cv_pct > 15%`).
   - Inner metrics (`inner_ms`): parsed operation medians (including `picker_ready_ms`, `picker_listed_ms`, `picker_closed_ms`, `rust-search` hit/exclusion timings, and `zipx` timings).
   - Execution & hardware counters: `cpu_user_ms`, `cpu_kernel_ms`, `cpu_utilization_pct`, `cpu_cycles` (`QueryProcessCycleTime`), `total_processes` (Job Object `JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION`).
   - Memory & I/O: `peak_working_set_kib`, `peak_pagefile_kib`, `private_bytes_kib`, `page_faults`, `read_ops`, `write_ops`, `read_bytes`, `write_bytes` (full Job Object tree when assigned).
   - OS objects: `handles`, `gdi_objects`, `user_objects` (`null` when unavailable, never fake `0`).
   - Artifact & provenance: `tests_passed`, `binary_bytes`, `binary_sha256`, `pe_sections`, `fixture` (`{ seed, count }`), `budget_violations`.
-  - Optional profiler report (`profile`): `mode`, `status`, `message`, `artifact_path`, `syms_path`, `pdb_path`, `pdb_sha256`, `binary_sha256`, `wall_ms`, `total_lines`, `total_copies`, `file_bytes`, `text_bytes`, `coverage_line_pct`, `coverage_region_pct`, `coverage_fn_pct`, `hotspots`.
+  - Optional profiler report (`profile`): `mode`, `status`, `message`, `artifact_path`, `syms_path`, `pdb_path`, `pdb_sha256`, `binary_sha256`, `wall_ms`, `total_lines`, `total_copies`, `file_bytes`, `text_bytes`, `coverage_scope`, `coverage_line_pct`, `coverage_region_pct`, `coverage_fn_pct`, `hotspots`.
 
 ## 4. Profiler Integrations and CLI Controls
 

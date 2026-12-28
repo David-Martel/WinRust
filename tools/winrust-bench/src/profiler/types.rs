@@ -60,6 +60,7 @@ pub struct ProfileReport {
     pub total_copies: Option<u64>,
     pub file_bytes: Option<u64>,
     pub text_bytes: Option<u64>,
+    pub coverage_scope: Option<&'static str>,
     pub coverage_line_pct: Option<f64>,
     pub coverage_region_pct: Option<f64>,
     pub coverage_fn_pct: Option<f64>,
@@ -74,7 +75,7 @@ impl ProfileReport {
             message: Some(msg),
             artifact_path: None, syms_path: None, pdb_path: None, pdb_sha256: None, binary_sha256: None,
             wall_ms: None, total_lines: None, total_copies: None, file_bytes: None, text_bytes: None,
-            coverage_line_pct: None, coverage_region_pct: None, coverage_fn_pct: None,
+            coverage_scope: None, coverage_line_pct: None, coverage_region_pct: None, coverage_fn_pct: None,
             hotspots: Vec::new(),
         }
     }
@@ -85,7 +86,7 @@ impl ProfileReport {
             "artifact_path": self.artifact_path, "syms_path": self.syms_path,
             "pdb_path": self.pdb_path, "pdb_sha256": self.pdb_sha256, "binary_sha256": self.binary_sha256,
             "wall_ms": self.wall_ms, "total_lines": self.total_lines, "total_copies": self.total_copies,
-            "file_bytes": self.file_bytes, "text_bytes": self.text_bytes,
+            "file_bytes": self.file_bytes, "text_bytes": self.text_bytes, "coverage_scope": self.coverage_scope,
             "coverage_line_pct": self.coverage_line_pct, "coverage_region_pct": self.coverage_region_pct,
             "coverage_fn_pct": self.coverage_fn_pct,
             "hotspots": self.hotspots.iter().map(|h| json!({
