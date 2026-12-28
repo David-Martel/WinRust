@@ -49,7 +49,13 @@ fn fail_closed() -> std::io::Result<()> {
         let lang = d.0.join("WinRust");
         fs::create_dir(&lang)?;
         let choice = lang.join("lang.txt");
-        for (code, word) in [("fr", "FICHIER"), ("ja", "ファイル"), ("en", "FILE")] {
+        for (code, word, text) in [
+            ("fr", "FICHIER", "TEXTE"), ("ja", "ファイル", "テキスト"), ("en", "FILE", "TEXT"),
+            ("ru", "ФАЙЛ", "ТЕКСТ"), ("ar", "ملف", "نص"), ("cs", "SOUBOR", "TEXT"),
+            ("de", "DATEI", "TEXT"), ("es", "ARCHIVO", "TEXTO"), ("ko", "파일", "텍스트"),
+            ("pl", "PLIK", "TEKST"), ("pt", "ARQUIVO", "TEXTO"), ("tr", "DOSYA", "METİN"),
+            ("zh-TW", "檔案", "文字"), ("uk", "ФАЙЛ", "ТЕКСТ"), ("zh-CN", "文件", "文本"),
+        ] {
             fs::write(&choice, code)?;
             for verb in ["log", "unknown"] {
                 let result = Command::new(env!("CARGO_BIN_EXE_reshell"))
@@ -57,7 +63,7 @@ fn fail_closed() -> std::io::Result<()> {
                 assert_eq!(result.status.code(), Some(2));
                 assert!(result.stdout.is_empty());
                 let help = String::from_utf8_lossy(&result.stderr);
-                assert!(help.contains(&format!("reshell log {word} [--tail")), "{help}");
+                assert!(help.contains(&format!("reshell log {word} [--tail 0..1000] [--contains {text}]")), "{code} {help}");
             }
         }
     }
