@@ -35,19 +35,22 @@ impl Index {
         w.write_all(&self.arena)
     }
 
+    #[cfg(test)]
+    pub(crate) fn read_from(bytes: &[u8]) -> Option<(Index, u64, i64)> {
+        Self::read_owned(bytes.to_vec())
+    }
+
     /// Inverse of write_to. None for anything that is not a fully consistent snapshot: the arena is read
     /// back through `from_utf8_unchecked`, so every live name is re-validated here.
-    pub(crate) fn read_from(b: &[u8]) -> Option<(Index, u64, i64)> {
-        if b.len() < HEADER || &b[..8] != MAGIC {
-            return None;
-        }
-        let num = |i: usize| u64::from_le_bytes(b[8 + i * 8..16 + i * 8].try_into().unwrap());
-        let (jid, usn) = (num(0), num(1) as i64);
-        let n_ents = usize::try_from(num(2)).ok()?;
-        let arena_len = usize::try_from(num(3)).ok()?;
-        let live = usize::try_from(num(4)).ok()?;
-        let n_links = usize::try_from(num(5)).ok()?;
-        let n_doubt = usize::try_from(num(6)).ok()?;
+    pub(crate) fn read_owned(mut b: Vec<u8>) -> Option<(Index, u64, i64)> {
+        let header = b.get(..HEADER)?.strip_prefix(MAGIC)?;
+        let mut fields = header.as_chunks::<8>().0.iter().copied().map(u64::from_le_bytes);
+        let (jid, usn) = (fields.next()?, fields.next()? as i64);
+        let n_ents = usize::try_from(fields.next()?).ok()?;
+        let arena_len = usize::try_from(fields.next()?).ok()?;
+        let live = usize::try_from(fields.next()?).ok()?;
+        let n_links = usize::try_from(fields.next()?).ok()?;
+        let n_doubt = usize::try_from(fields.next()?).ok()?;
         if n_ents > MAX_REC || arena_len > MAX_ARENA || n_links > (u32::MAX - LINKS) as usize {
             return None;
         }
@@ -57,25 +60,49 @@ impl Index {
         if table_end.checked_add(arena_len) != Some(b.len()) {
             return None;
         }
-        let arena = b[table_end..].to_vec();
-        let (mut ents, mut links, mut used) = (Vec::with_capacity(n_ents), Vec::with_capacity(n_links), 0usize);
-        let int = |c: &[u8]| u32::from_le_bytes(c.try_into().unwrap());
+        let arena = b.get(table_end..)?;
+        let (mut ents, mut links, mut doubt) = (Vec::new(), Vec::new(), Vec::new());
+        ents.try_reserve_exact(n_ents).ok()?;
+        links.try_reserve_exact(n_links).ok()?;
+        doubt.try_reserve_exact(n_doubt).ok()?;
+        let mut used = 0usize;
         let mut slot = |c: &[u8]| {
-            let e = Ent { parent: int(&c[0..4]), off: int(&c[4..8]), len: u16::from_le_bytes([c[8], c[9]]) };
-            let name = arena.get(e.off as usize..(e.off as usize).checked_add(e.len as usize)?);
-            if e.len > 0 { std::str::from_utf8(name?).ok()?; }
+            let (parent, tail) = c.split_first_chunk()?;
+            let (off, tail) = tail.split_first_chunk()?;
+            let e = Ent {
+                parent: u32::from_le_bytes(*parent),
+                off: u32::from_le_bytes(*off),
+                len: u16::from_le_bytes(*tail.first_chunk()?),
+            };
+            if e.len > 0 {
+                let start = e.off as usize;
+                let name = arena.get(start..start.checked_add(e.len as usize)?)?;
+                std::str::from_utf8(name).ok()?;
+            }
             used = used.checked_add(e.len as usize)?;
             Some(e)
         };
+        let mut counted = 0;
         for c in b[HEADER..ents_end].as_chunks::<12>().0 {
-            ents.push(slot(c)?);
+            let entry = slot(c)?;
+            counted += usize::from(entry.len > 0);
+            ents.push(entry);
         }
+        if counted != live { return None; }
         for c in b[ents_end..links_end].as_chunks::<16>().0 {
-            links.push(Link { rec: int(&c[0..4]), name: slot(&c[4..])? });
+            let (rec, name) = c.split_first_chunk::<4>()?;
+            let name = slot(name)?;
+            if name.len == 0 { return None; }
+            links.push(Link { rec: u32::from_le_bytes(*rec), name });
         }
-        let doubt = b[links_end..table_end].as_chunks::<8>().0.iter().map(|&c| u64::from_le_bytes(c)).collect();
+        doubt.extend(b[links_end..table_end].as_chunks::<8>().0.iter().copied().map(u64::from_le_bytes));
         let garbage = arena_len.checked_sub(used)?;
-        let fits = ents.iter().filter(|e| e.len > 0).count() == live && links.is_sorted_by_key(|l| l.rec) && links.iter().all(|l| l.name.len > 0);
-        fits.then_some((Index { ents, arena, live, garbage, settled: true, links, doubt, ..Self::default() }, jid, usn))
+        if !links.is_sorted_by_key(|l| l.rec) { return None; }
+        // All offsets are relative to the arena. Reuse the file buffer once
+        // the tables have been decoded, then release their space.
+        b.copy_within(table_end.., 0);
+        b.truncate(arena_len);
+        b.shrink_to_fit();
+        Some((Index { ents, arena: b, live, garbage, settled: true, links, doubt, ..Self::default() }, jid, usn))
     }
 }
