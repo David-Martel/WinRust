@@ -51,12 +51,17 @@ pub fn parse_bloat_json(stdout: &str, top_n: usize) -> (Option<u64>, Option<u64>
 }
 
 /// Parses `(lines_pct, regions_pct, functions_pct)` from `cargo llvm-cov --json --summary-only`.
+/// Guards against reversed brace positions and rejects non-finite or out-of-range percentages.
 pub fn parse_llvm_cov_summary(stdout: &str) -> (Option<f64>, Option<f64>, Option<f64>) {
-    let start = stdout.find('{');
-    let end = stdout.rfind('}');
-    let (Some(s), Some(e)) = (start, end) else { return (None, None, None) };
-    let Ok(v) = serde_json::from_str::<Value>(&stdout[s..=e]) else { return (None, None, None) };
-    let pct = |key: &str| v.pointer(&format!("/data/0/totals/{key}/percent")).and_then(Value::as_f64);
+    let (Some(s), Some(e)) = (stdout.find('{'), stdout.rfind('}')) else { return (None, None, None) };
+    if s > e { return (None, None, None); }
+    let Some(slice) = stdout.get(s..=e) else { return (None, None, None) };
+    let Ok(v) = serde_json::from_str::<Value>(slice) else { return (None, None, None) };
+    let pct = |key: &str| {
+        v.pointer(&format!("/data/0/totals/{key}/percent"))
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite() && (0.0..=100.0).contains(n))
+    };
     (pct("lines"), pct("regions"), pct("functions"))
 }
 
@@ -86,11 +91,11 @@ mod tests {
         assert_eq!(hot[0].name, "winrust_bench::catalog::parse::parse_catalog");
     }
 
-    // Protects cargo-bloat JSON and cargo-llvm-cov JSON summary parsing.
-    // Detects broken field pointers or failing when CargoTools banners precede JSON.
+    // Protects cargo-bloat JSON and cargo-llvm-cov JSON summary parsing against panics and bad %.
+    // Detects reversed `} noise {` slice panics, malformed JSON, or out-of-range percentages.
     // Needs: none. Breadcrumb: tools/winrust-bench/src/profiler/parse.rs.
     #[test]
-    fn parses_bloat_json_and_llvm_cov_summary() {
+    fn parses_bloat_json_and_llvm_cov_summary_safely() {
         let bloat = "=== Build ===\n{\"file-size\":1821184,\"text-section-size\":1326080,\"functions\":[{\"crate\":\"winrust_bench\",\"name\":\"parse_catalog\",\"size\":18132}]}\n";
         let (fb, tb, hot) = parse_bloat_json(bloat, 5);
         assert_eq!(fb, Some(1821184));
@@ -100,6 +105,11 @@ mod tests {
 
         let cov = "prefix\n{\"data\":[{\"totals\":{\"lines\":{\"percent\":72.5},\"regions\":{\"percent\":68.0},\"functions\":{\"percent\":80.25}}}]}";
         assert_eq!(parse_llvm_cov_summary(cov), (Some(72.5), Some(68.0), Some(80.25)));
+        // Reversed braces must not panic.
+        assert_eq!(parse_llvm_cov_summary("} noise {"), (None, None, None));
         assert_eq!(parse_llvm_cov_summary("not json"), (None, None, None));
+        // Out-of-range percentages must be rejected.
+        let bad_pct = "{\"data\":[{\"totals\":{\"lines\":{\"percent\":150.0},\"regions\":{\"percent\":-5.0},\"functions\":{\"percent\":99.5}}}]}";
+        assert_eq!(parse_llvm_cov_summary(bad_pct), (None, None, Some(99.5)));
     }
 }

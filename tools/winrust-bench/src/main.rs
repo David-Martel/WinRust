@@ -246,16 +246,18 @@ fn execute(args: &[String]) -> Result<ExitCode, (ExitCode, String)> {
                 warmup: flags.warmup, redact_paths: flags.redact_paths,
             };
             let meta = resources::probe_metadata(&cwd, telemetry::harness_cpu_ms(), repro);
-            let rendered = report::redact_text(&report::render_run(&host, &meta, &results, opts.allow_live_vm, flags.fmt, flags.template), &cwd, flags.redact_paths);
-            let json = report::redact_text(&report::render_run(&host, &meta, &results, opts.allow_live_vm, Format::Json, flags.template), &cwd, flags.redact_paths);
+            let redact_root = flags.redact_paths.then_some(cwd.as_path());
+            let all_pass = !opts.dry_run && !results.is_empty() && results.iter().all(|r| r.status == "PASS");
+            // Refuse --update-baseline BEFORE writing --out so aliased paths cannot overwrite a good baseline.
+            if flags.update_baseline.is_some() && !all_pass {
+                return Err((ExitCode::from(1), t!("отказ от --update-baseline: не все кейсы завершились PASS", "refusing --update-baseline: not all selected cases passed").into()));
+            }
+            let rendered = report::render_run(&host, &meta, &results, opts.allow_live_vm, flags.fmt, flags.template, redact_root);
+            let json = report::render_run(&host, &meta, &results, opts.allow_live_vm, Format::Json, flags.template, redact_root);
             if let Some(out) = flags.out.as_deref() {
                 fs::write(out, &json).map_err(|e| bad(tf!("не удалось записать {}: {}", "failed to write {}: {}", out.display(), e)))?;
             }
-            let all_pass = !opts.dry_run && !results.is_empty() && results.iter().all(|r| r.status == "PASS");
             if let Some(base_path) = flags.update_baseline.as_deref() {
-                if !all_pass {
-                    return Err((ExitCode::from(1), t!("отказ от --update-baseline: не все кейсы завершились PASS", "refusing --update-baseline: not all selected cases passed").into()));
-                }
                 write_atomic(base_path, &json).map_err(bad)?;
             }
             println!("{rendered}");

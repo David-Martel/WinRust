@@ -35,6 +35,8 @@ pub struct Sample {
     pub exit_code: Option<i32>,
     pub timed_out: bool,
     pub job_object_used: bool,
+    pub affinity_applied: bool,
+    pub priority_applied: bool,
     pub output_drain_timed_out: bool,
     pub wall_ms: f64,
     pub cpu_user_ms: Option<f64>,
@@ -114,14 +116,14 @@ pub fn run_once_controlled(
     for (k, v) in envs { cmd.env(k, v); }
     let mut child = cmd.spawn()?;
     let h = child.as_raw_handle() as HANDLE;
-    if let Some(mask) = controls.affinity_mask {
+    let affinity_applied = controls.affinity_mask.is_some_and(|mask| {
         // SAFETY: `h` is a valid live child process handle owned by `child`.
-        unsafe { SetProcessAffinityMask(h, mask) };
-    }
-    if let Some(prio) = controls.priority_class {
+        unsafe { SetProcessAffinityMask(h, mask) != 0 }
+    });
+    let priority_applied = controls.priority_class.is_some_and(|prio| {
         // SAFETY: `h` is a valid live child process handle owned by `child`.
-        unsafe { SetPriorityClass(h, prio) };
-    }
+        unsafe { SetPriorityClass(h, prio) != 0 }
+    });
     let assigned = job.as_ref().is_some_and(|j| {
         // SAFETY: Both `j.0` and `h` are valid handles for the duration of this call.
         unsafe { AssignProcessToJobObject(j.0, h) != 0 }
@@ -129,7 +131,7 @@ pub fn run_once_controlled(
     let stdout_rx = child.stdout.take().map(|s| read_bounded(s, max_capture_bytes));
     let stderr_rx = child.stderr.take().map(|s| read_bounded(s, max_capture_bytes));
 
-    let mut sample = Sample { job_object_used: assigned, ..Default::default() };
+    let mut sample = Sample { job_object_used: assigned, affinity_applied, priority_applied, ..Default::default() };
     win32::sample_live(h, &mut sample);
     let deadline = Duration::from_secs(timeout_secs.max(1));
     let mut exited = false;

@@ -55,6 +55,9 @@ pub struct CaseResult {
     pub warmup: usize,
     pub percentiles_descriptive_only: bool,
     pub job_object_used: bool,
+    pub affinity_applied: bool,
+    pub priority_applied: bool,
+    pub effective_jobs: usize,
     pub output_drain_timed_out: bool,
     pub wall_ms: LatencyStats,
     pub inner_ms: BTreeMap<String, f64>,
@@ -125,7 +128,8 @@ fn empty_result(case: &CaseEntry, status: &'static str, reason: String, opts: &R
     CaseResult {
         id: case.id.clone(), target_id: case.target_id.clone(), lane: case.lane.as_str().to_owned(),
         status, reason: Some(reason), iterations: 0, warmup: opts.warmup, percentiles_descriptive_only: true,
-        job_object_used: false, output_drain_timed_out: false, wall_ms: LatencyStats::default(), inner_ms: BTreeMap::new(),
+        job_object_used: false, affinity_applied: false, priority_applied: false, effective_jobs: 0,
+        output_drain_timed_out: false, wall_ms: LatencyStats::default(), inner_ms: BTreeMap::new(),
         cpu_user_ms: None, cpu_kernel_ms: None, cpu_utilization_pct: None, cpu_cycles: None, total_processes: None,
         peak_working_set_kib: None, peak_pagefile_kib: None, private_bytes_kib: None, page_faults: None,
         read_ops: None, write_ops: None, read_bytes: None, write_bytes: None,
@@ -206,16 +210,13 @@ fn execute_case(case: &CaseEntry, catalog: &Catalog, repo_root: &Path, opts: &Ru
         }
     }
     let profile = failure.is_none().then(|| {
-        profiler::run_profile(opts.profile_mode, case, &prog, &opts.profile_dir, repo_root, prebuild_timeout, job_cap, opts.require_profile_tools)
+        profiler::run_profile(opts.profile_mode, case, &prog, &args, &opts.profile_dir, repo_root, prebuild_timeout, job_cap, opts.require_profile_tools)
     }).flatten();
     let wall = latency_stats(&samples.iter().map(|s| s.wall_ms).collect::<Vec<_>>());
     let inner_ms = inner_acc.into_iter().map(|(k, vs)| (k, median_f64(vs))).collect();
     let cpu_user_ms = median_opt_f64(samples.iter().map(|s| s.cpu_user_ms));
     let cpu_kernel_ms = median_opt_f64(samples.iter().map(|s| s.cpu_kernel_ms));
-    let cpu_utilization_pct = match (cpu_user_ms, cpu_kernel_ms) {
-        (Some(u), Some(k)) if wall.p50 > 0.0 => Some((u + k) / wall.p50 * 100.0),
-        _ => None,
-    };
+    let cpu_utilization_pct = checks::paired_cpu_utilization_pct(&samples);
     let peak_ws = median_opt_u64(samples.iter().map(|s| s.peak_working_set_kib));
     let handles = median_opt_u32(samples.iter().map(|s| s.handles));
     let budget_violations = match (failure.as_ref(), catalog.target(&case.target_id)) {
@@ -237,6 +238,9 @@ fn execute_case(case: &CaseEntry, catalog: &Catalog, repo_root: &Path, opts: &Ru
         status, reason, iterations: samples.len(), warmup: opts.warmup,
         percentiles_descriptive_only: samples.len() < 20,
         job_object_used: samples.iter().all(|s| s.job_object_used),
+        affinity_applied: opts.affinity_mask.is_some() && samples.iter().all(|s| s.affinity_applied),
+        priority_applied: opts.priority_class.is_some() && samples.iter().all(|s| s.priority_applied),
+        effective_jobs: job_cap,
         output_drain_timed_out: samples.iter().any(|s| s.output_drain_timed_out),
         wall_ms: wall, inner_ms, cpu_user_ms, cpu_kernel_ms, cpu_utilization_pct,
         cpu_cycles: median_opt_u64(samples.iter().map(|s| s.cpu_cycles)),

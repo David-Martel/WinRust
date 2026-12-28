@@ -47,7 +47,7 @@ impl Template {
     }
 }
 
-/// Replaces repo root and user profile prefixes with stable tokens when `--redact-paths` is active.
+/// Replaces repo root and user profile prefixes with stable tokens on a single string.
 pub fn redact_text(input: &str, repo_root: &Path, enabled: bool) -> String {
     if !enabled { return input.to_owned(); }
     let mut out = input.to_owned();
@@ -61,6 +61,18 @@ pub fn redact_text(input: &str, repo_root: &Path, enabled: bool) -> String {
         }
     }
     out
+}
+
+/// Recursively redacts string values inside a JSON tree BEFORE serialization so Windows
+/// backslashes are matched in their unescaped form.
+pub(super) fn redact_json_value(val: &mut Value, repo_root: Option<&Path>) {
+    let Some(root) = repo_root else { return };
+    match val {
+        Value::String(s) => *s = redact_text(s, root, true),
+        Value::Array(arr) => for item in arr { redact_json_value(item, Some(root)); },
+        Value::Object(map) => for (_, v) in map.iter_mut() { redact_json_value(v, Some(root)); },
+        _ => {}
+    }
 }
 
 pub(super) fn host_json(host: &HostProfile) -> Value {
@@ -85,9 +97,9 @@ pub(super) fn meta_json(m: &RunMetadata) -> Value {
         "harness_cpu_ms": m.harness_cpu_ms,
         "reproducibility": {
             "catalog_sha256": m.repro.catalog_sha256,
-            "cargo_build_jobs": m.repro.cargo_build_jobs,
-            "affinity_mask": m.repro.affinity_mask.map(|v| format!("0x{v:x}")),
-            "priority": m.repro.priority,
+            "requested_jobs": m.repro.cargo_build_jobs,
+            "requested_affinity_mask": m.repro.affinity_mask.map(|v| format!("0x{v:x}")),
+            "requested_priority": m.repro.priority,
             "cooldown_ms": m.repro.cooldown_ms,
             "profile_mode": m.repro.profile_mode,
             "runner_mode": m.repro.runner_mode,
@@ -121,15 +133,17 @@ pub(super) fn localized_scope_limits(allow_live_vm: bool) -> Vec<&'static str> {
     limits
 }
 
-fn emit_json(v: &Value, fmt: Format) -> String {
-    if fmt == Format::Jsonl { serde_json::to_string(v).unwrap_or_default() } else { serde_json::to_string_pretty(v).unwrap_or_default() }
+fn emit_json(mut v: Value, fmt: Format, redact_root: Option<&Path>) -> String {
+    redact_json_value(&mut v, redact_root);
+    if fmt == Format::Jsonl { serde_json::to_string(&v).unwrap_or_default() } else { serde_json::to_string_pretty(&v).unwrap_or_default() }
 }
 
 pub fn render_doctor(host: &HostProfile, meta: &RunMetadata, fmt: Format) -> String {
     match fmt {
         Format::Json | Format::Jsonl => emit_json(
-            &json!({ "schema": SCHEMA_VERSION, "command": "doctor", "metadata": meta_json(meta), "host": host_json(host) }),
+            json!({ "schema": SCHEMA_VERSION, "command": "doctor", "metadata": meta_json(meta), "host": host_json(host) }),
             fmt,
+            None,
         ),
         Format::Markdown => templates::render_doctor_md(host, meta),
     }
@@ -138,7 +152,7 @@ pub fn render_doctor(host: &HostProfile, meta: &RunMetadata, fmt: Format) -> Str
 pub fn render_list(catalog: &Catalog, cases: &[&CaseEntry], fmt: Format) -> String {
     match fmt {
         Format::Json | Format::Jsonl => emit_json(
-            &json!({
+            json!({
                 "schema": SCHEMA_VERSION, "command": "list", "catalog_schema": catalog.schema,
                 "targets": catalog.targets.iter().map(|t| json!({
                     "id": t.id, "component": t.component, "windows_target": t.windows_target, "parity": t.parity.as_str(),
@@ -151,6 +165,7 @@ pub fn render_list(catalog: &Catalog, cases: &[&CaseEntry], fmt: Format) -> Stri
                 })).collect::<Vec<_>>(),
             }),
             fmt,
+            None,
         ),
         Format::Markdown => templates::render_list_md(cases),
     }
@@ -162,7 +177,7 @@ pub fn render_plan(host: &HostProfile, cases: &[&CaseEntry], max_jobs: Option<us
         "workers": plan_concurrency(host, c.lane, max_jobs), "requires_live_vm": c.requires_live_vm
     })).collect();
     match fmt {
-        Format::Json | Format::Jsonl => emit_json(&json!({ "schema": SCHEMA_VERSION, "command": "plan", "host": host_json(host), "plan": items }), fmt),
+        Format::Json | Format::Jsonl => emit_json(json!({ "schema": SCHEMA_VERSION, "command": "plan", "host": host_json(host), "plan": items }), fmt, None),
         Format::Markdown => templates::render_plan_md(host, cases, max_jobs),
     }
 }
@@ -171,7 +186,7 @@ pub fn render_gaps(catalog: &Catalog, fmt: Format) -> String {
     let open: Vec<_> = catalog.targets.iter().filter(|t| t.parity != Parity::Implemented || !t.missing_capabilities.is_empty()).collect();
     match fmt {
         Format::Json | Format::Jsonl => emit_json(
-            &json!({
+            json!({
                 "schema": SCHEMA_VERSION, "command": "gaps",
                 "targets": open.iter().map(|t| json!({
                     "id": t.id, "component": t.component, "windows_target": t.windows_target,
@@ -179,6 +194,7 @@ pub fn render_gaps(catalog: &Catalog, fmt: Format) -> String {
                 })).collect::<Vec<_>>(),
             }),
             fmt,
+            None,
         ),
         Format::Markdown => templates::render_gaps_md(&open),
     }
@@ -189,7 +205,9 @@ fn result_json(r: &CaseResult) -> Value {
         "id": r.id, "target_id": r.target_id, "lane": r.lane, "status": r.status, "reason": r.reason,
         "iterations": r.iterations, "sample_count": r.iterations, "warmup": r.warmup,
         "percentiles_descriptive_only": r.percentiles_descriptive_only,
-        "job_object_used": r.job_object_used, "output_drain_timed_out": r.output_drain_timed_out,
+        "job_object_used": r.job_object_used, "affinity_applied": r.affinity_applied,
+        "priority_applied": r.priority_applied, "effective_jobs": r.effective_jobs,
+        "output_drain_timed_out": r.output_drain_timed_out,
         "wall_ms": {
             "min": r.wall_ms.min, "p25": r.wall_ms.p25, "p50": r.wall_ms.p50, "p75": r.wall_ms.p75,
             "p95": r.wall_ms.p95, "p99": r.wall_ms.p99, "max": r.wall_ms.max,
@@ -213,30 +231,40 @@ fn result_json(r: &CaseResult) -> Value {
     })
 }
 
-pub fn render_run(host: &HostProfile, meta: &RunMetadata, results: &[CaseResult], allow_live_vm: bool, fmt: Format, template: Template) -> String {
+pub fn render_run(
+    host: &HostProfile, meta: &RunMetadata, results: &[CaseResult], allow_live_vm: bool, fmt: Format, template: Template, redact_root: Option<&Path>,
+) -> String {
     match fmt {
         Format::Json => emit_json(
-            &json!({
+            json!({
                 "schema": SCHEMA_VERSION, "command": "run", "metadata": meta_json(meta),
                 "host": host_json(host), "scope_limits": default_scope_limits(allow_live_vm),
                 "results": results.iter().map(result_json).collect::<Vec<_>>(),
             }),
             fmt,
+            redact_root,
         ),
-        Format::Jsonl => results.iter().map(|r| serde_json::to_string(&result_json(r)).unwrap_or_default()).collect::<Vec<_>>().join("\n"),
-        Format::Markdown => match template {
-            Template::Standard => templates::render_run_standard(results, allow_live_vm),
-            Template::CompactLlm => templates::render_run_compact_llm(host, meta, results, allow_live_vm),
-            Template::PrSummary => templates::render_run_pr_summary(host, meta, results, allow_live_vm),
-            Template::DetailedMd => templates::render_run_detailed(host, meta, results, allow_live_vm),
-        },
+        Format::Jsonl => results.iter().map(|r| {
+            let mut v = result_json(r);
+            redact_json_value(&mut v, redact_root);
+            serde_json::to_string(&v).unwrap_or_default()
+        }).collect::<Vec<_>>().join("\n"),
+        Format::Markdown => {
+            let md = match template {
+                Template::Standard => templates::render_run_standard(results, allow_live_vm),
+                Template::CompactLlm => templates::render_run_compact_llm(host, meta, results, allow_live_vm),
+                Template::PrSummary => templates::render_run_pr_summary(host, meta, results, allow_live_vm),
+                Template::DetailedMd => templates::render_run_detailed(host, meta, results, allow_live_vm),
+            };
+            match redact_root { Some(root) => redact_text(&md, root, true), None => md }
+        }
     }
 }
 
 pub fn render_compare(rows: &[CompareRow], fmt: Format) -> String {
     match fmt {
         Format::Json | Format::Jsonl => emit_json(
-            &json!({
+            json!({
                 "schema": SCHEMA_VERSION, "command": "compare",
                 "results": rows.iter().map(|r| json!({
                     "id": r.id, "status": r.status,
@@ -248,7 +276,27 @@ pub fn render_compare(rows: &[CompareRow], fmt: Format) -> String {
                 })).collect::<Vec<_>>(),
             }),
             fmt,
+            None,
         ),
         Format::Markdown => templates::render_compare_md(rows),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Protects --redact-paths on JSON values with Windows backslashes before serialization.
+    // Detects leaving doubled-backslash paths exposed inside JSON string fields.
+    // Needs: none. Breadcrumb: tools/winrust-bench/src/report/mod.rs.
+    #[test]
+    fn redact_json_value_redacts_windows_paths_before_serialization() {
+        let root = Path::new(r"T:\work\WinRust-secret");
+        let mut v = json!({ "profile": { "pdb_path": r"T:\work\WinRust-secret\target\rs.pdb" } });
+        redact_json_value(&mut v, Some(root));
+        let raw = serde_json::to_string(&v).unwrap();
+        let decoded: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(decoded["profile"]["pdb_path"], r"<REPO>\target\rs.pdb");
+        assert!(!raw.contains("WinRust-secret"));
     }
 }

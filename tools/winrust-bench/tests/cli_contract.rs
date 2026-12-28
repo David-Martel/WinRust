@@ -224,9 +224,18 @@ fn phase2_controls_templates_baseline_guard_redaction_and_compat() {
     let baseline = tmp.0.join("baseline.json");
     let out_json = tmp.0.join("cand.json");
 
-    // Negative control: --update-baseline must refuse on non-PASS (SKIP) and not create the file.
-    let (skip_code, _, _) = run_cli(&["run", "--case", "vm-install-rollback", "--update-baseline", &baseline.to_string_lossy()]);
+    // Negative control: --update-baseline must refuse on non-PASS (SKIP) even when --out aliases it.
+    let sentinel = r#"{"sentinel":true}"#;
+    let alias_base = tmp.0.join("sentinel.json");
+    fs::write(&alias_base, sentinel).unwrap();
+    let alias_dot = tmp.0.join(".").join("sentinel.json");
+    let (skip_code, _, _) = run_cli(&[
+        "run", "--case", "vm-install-rollback",
+        "--out", &alias_dot.to_string_lossy(),
+        "--update-baseline", &alias_base.to_string_lossy(),
+    ]);
     assert_eq!(skip_code, 1);
+    assert_eq!(fs::read_to_string(&alias_base).unwrap(), sentinel, "--out alias overwrote sentinel baseline");
     assert!(!baseline.exists(), "baseline must not be written when case is SKIP");
 
     // Positive control: --update-baseline writes atomically when all selected cases PASS, with controls & compact-llm template.
@@ -260,7 +269,8 @@ fn phase2_controls_templates_baseline_guard_redaction_and_compat() {
     let cand_raw = fs::read_to_string(&out_json).unwrap();
     let cand_v: Value = serde_json::from_str(&cand_raw).unwrap();
     assert!(cand_v["metadata"]["reproducibility"]["catalog_sha256"].as_str().is_some_and(|s| s.len() == 64));
-    assert_eq!(cand_v["metadata"]["reproducibility"]["affinity_mask"], "0xf");
+    assert_eq!(cand_v["metadata"]["reproducibility"]["requested_affinity_mask"], "0xf");
+    assert_eq!(cand_v["results"][0]["effective_jobs"], 1);
     assert!(cand_v["results"][0]["wall_ms"]["iqr"].as_f64().is_some());
     assert!(cand_v["results"][0]["cpu_cycles"].as_u64().is_some_and(|c| c > 0));
 

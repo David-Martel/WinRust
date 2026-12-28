@@ -2,7 +2,18 @@
 use crate::{
     catalog::{Budgets, ExpectSpec},
     prebuild,
+    stats::median_f64,
+    telemetry::Sample,
 };
+
+pub(super) fn paired_cpu_utilization_pct(samples: &[Sample]) -> Option<f64> {
+    let ratios: Vec<f64> = samples.iter().filter_map(|s| {
+        if s.wall_ms <= 0.0 || !s.wall_ms.is_finite() { return None; }
+        let total = s.cpu_user_ms? + s.cpu_kernel_ms?;
+        total.is_finite().then_some(total / s.wall_ms * 100.0)
+    }).collect();
+    (!ratios.is_empty()).then(|| median_f64(ratios))
+}
 
 pub(super) fn parse_nextest_passed(output: &str) -> Option<u64> {
     for line in output.lines() {
@@ -110,5 +121,15 @@ mod tests {
         assert!(verify_expectations(&e, "test result: ok. 1 passed; 0 failed\n[\"name_77\"]: 111110 hits in 5ms; with 4 exclusions 11110 hits in 6ms").is_err());
         assert_eq!(verify_expectations(&e, "test result: ok. 1 passed; 0 failed\n[\"name_77\"]: 11110 hits in 5ms; with 4 exclusions 11110 hits in 6ms").unwrap(), Some(1));
         assert_eq!(parse_nextest_passed("     Summary [   2.748s] 21 tests run: 21 passed, 0 skipped"), Some(21));
+    }
+
+    // Protects CPU utilization aggregation against pairing independent medians of user/kernel/wall.
+    // Detects (100,0), (0,100), (0,0) over 100 ms yielding 0% instead of 100%.
+    // Needs: none. Breadcrumb: tools/winrust-bench/src/runner/checks.rs.
+    #[test]
+    fn paired_cpu_utilization_uses_per_sample_ratios() {
+        let mk = |u, k, w| Sample { cpu_user_ms: Some(u), cpu_kernel_ms: Some(k), wall_ms: w, ..Default::default() };
+        let got = paired_cpu_utilization_pct(&[mk(100.0, 0.0, 100.0), mk(0.0, 100.0, 100.0), mk(0.0, 0.0, 100.0)]).unwrap();
+        assert!((got - 100.0).abs() < 1e-6, "expected 100.0%, got {got}");
     }
 }

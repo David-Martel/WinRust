@@ -179,27 +179,30 @@ pub(super) fn render_run_detailed(host: &HostProfile, meta: &RunMetadata, result
     s.push('\n');
     for r in results {
         s.push_str(&format!("### `{}` (`{}`) — **{}**\n\n", r.id, r.lane, r.status));
-        s.push_str(&format!(
+        s.push_str(&tf!(
+            "- Задержка (мс): min={:.2}, p25={:.2}, p50={:.2}, p75={:.2}, p95={:.2}, p99={:.2}, max={:.2}, mean={:.2}, stddev={:.2}, iqr={:.2}, cv={:.1}%, outliers={}, high_variance={}\n",
             "- Latency (ms): min={:.2}, p25={:.2}, p50={:.2}, p75={:.2}, p95={:.2}, p99={:.2}, max={:.2}, mean={:.2}, stddev={:.2}, iqr={:.2}, cv={:.1}%, outliers={}, high_variance={}\n",
             r.wall_ms.min, r.wall_ms.p25, r.wall_ms.p50, r.wall_ms.p75, r.wall_ms.p95, r.wall_ms.p99, r.wall_ms.max,
             r.wall_ms.mean, r.wall_ms.stddev, r.wall_ms.iqr, r.wall_ms.cv_pct, r.wall_ms.outlier_count, r.wall_ms.high_variance
         ));
-        s.push_str(&format!(
+        s.push_str(&tf!(
+            "- ЦП/Память: cycles={}, procs={}, peak_ws_kib={}, peak_pagefile_kib={}, private_kib={}, page_faults={}\n",
             "- CPU/Memory: cycles={}, procs={}, peak_ws_kib={}, peak_pagefile_kib={}, private_kib={}, page_faults={}\n",
             fmt_opt_u64(r.cpu_cycles), fmt_opt_u32(r.total_processes), fmt_opt_u64(r.peak_working_set_kib),
             fmt_opt_u64(r.peak_pagefile_kib), fmt_opt_u64(r.private_bytes_kib), fmt_opt_u32(r.page_faults)
         ));
-        s.push_str(&format!(
+        s.push_str(&tf!(
+            "- Ввод-вывод и объекты: read_ops={}, write_ops={}, read_bytes={}, write_bytes={}, handles={}, gdi={}, user={}\n",
             "- I/O & Objects: read_ops={}, write_ops={}, read_bytes={}, write_bytes={}, handles={}, gdi={}, user={}\n",
             fmt_opt_u64(r.read_ops), fmt_opt_u64(r.write_ops), fmt_opt_u64(r.read_bytes), fmt_opt_u64(r.write_bytes),
             fmt_opt_u32(r.handles), fmt_opt_u32(r.gdi_objects), fmt_opt_u32(r.user_objects)
         ));
         if let Some(secs) = r.pe_sections.as_ref() {
             let line = secs.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(", ");
-            s.push_str(&format!("- PE sections: {line}\n"));
+            s.push_str(&tf!("- Секции PE: {}\n", "- PE sections: {}\n", line));
         }
         if let Some(p) = r.profile.as_ref() {
-            s.push_str(&format!("- Profiler (`{}`): {} {}\n", p.mode, p.status, p.message.as_deref().unwrap_or("")));
+            s.push_str(&tf!("- Профилировщик (`{}`): {} {}\n", "- Profiler (`{}`): {} {}\n", p.mode, p.status, p.message.as_deref().unwrap_or("")));
             for h in p.hotspots.iter().take(10) {
                 s.push_str(&format!("  - `{}`: {} ({})\n", h.name, h.value, h.unit));
             }
