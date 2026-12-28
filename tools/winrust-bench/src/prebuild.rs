@@ -1,0 +1,245 @@
+//! Cargo JSON `--no-run` prebuilder and test/benchmark output parsers.
+use crate::catalog::PrebuildSpec;
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    env,
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+pub fn resolve_cargo_exe() -> String {
+    env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned())
+}
+
+/// Parses the matching test executable path from `cargo test --no-run --message-format=json` stdout.
+pub fn parse_artifact_executable(stdout: &str, target_kind: &str, target_name: &str) -> Result<PathBuf, String> {
+    let mut matched: Vec<PathBuf> = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else { continue };
+        if v.get("reason").and_then(Value::as_str) != Some("compiler-artifact") {
+            continue;
+        }
+        if v.pointer("/profile/test").and_then(Value::as_bool) != Some(true) {
+            continue;
+        }
+        let Some(exe) = v.get("executable").and_then(Value::as_str) else { continue };
+        let name = v.pointer("/target/name").and_then(Value::as_str).unwrap_or("");
+        let kind_ok = v
+            .pointer("/target/kind")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().any(|k| k.as_str() == Some(target_kind)));
+        if name == target_name && kind_ok {
+            matched.push(PathBuf::from(exe));
+        }
+    }
+    match matched.len() {
+        1 => Ok(matched.remove(0)),
+        0 => Err(format!("no test executable artifact matched kind='{target_kind}' name='{target_name}'")),
+        n => Err(format!("ambiguous test executable artifact ({n} matches) for kind='{target_kind}' name='{target_name}'")),
+    }
+}
+
+/// Prebuilds a test binary once using `--locked --no-run --message-format=json` and returns `(exe_path, exact_bytes)`.
+pub fn resolve_executable(spec: &PrebuildSpec, repo_root: &Path, jobs: usize) -> Result<(PathBuf, u64), String> {
+    let cargo = resolve_cargo_exe();
+    let mut cmd = Command::new(&cargo);
+    cmd.arg("test").arg("--locked").arg("--no-run").arg("--message-format=json");
+    if let Some(m) = spec.manifest_path.as_deref() {
+        cmd.arg("--manifest-path").arg(repo_root.join(m));
+    }
+    if let Some(p) = spec.package.as_deref() {
+        cmd.arg("-p").arg(p);
+    }
+    if let Some(prof) = spec.profile.as_deref() {
+        if prof == "release" {
+            cmd.arg("--release");
+        } else {
+            cmd.arg("--profile").arg(prof);
+        }
+    }
+    match spec.target_kind.as_str() {
+        "bin" => { cmd.arg("--bin").arg(&spec.target_name); }
+        "test" => { cmd.arg("--test").arg(&spec.target_name); }
+        "lib" => { cmd.arg("--lib"); }
+        other => return Err(format!("unsupported prebuild target_kind '{other}'")),
+    }
+    cmd.args(&spec.extra_args);
+    cmd.current_dir(repo_root)
+        .env("CARGO_BUILD_JOBS", jobs.max(1).to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = cmd.output().map_err(|e| format!("failed to launch '{cargo}': {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() {
+        let tail: String = stderr.lines().rev().take(6).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ");
+        return Err(format!("prebuild failed ({:?}): {tail}", output.status.code()));
+    }
+    let exe = parse_artifact_executable(&stdout, &spec.target_kind, &spec.target_name)?;
+    let meta = fs::metadata(&exe).map_err(|e| format!("prebuilt executable missing at {}: {e}", exe.display()))?;
+    if !meta.is_file() {
+        return Err(format!("prebuilt executable is not a regular file: {}", exe.display()));
+    }
+    Ok((exe, meta.len()))
+}
+
+/// Sums passed test counts from Cargo test runner summary lines (`test result: ok. N passed; ...`).
+pub fn parse_tests_passed(output: &str) -> Option<u64> {
+    let mut found = false;
+    let mut total = 0u64;
+    for line in output.lines() {
+        let Some(rest) = line.split("test result: ok.").nth(1) else { continue };
+        let Some(tok) = rest.split_whitespace().next() else { continue };
+        if let Ok(n) = tok.parse::<u64>() {
+            total += n;
+            found = true;
+        }
+    }
+    found.then_some(total)
+}
+
+fn parse_duration_ms(token: &str) -> Option<f64> {
+    let s = token.trim().trim_end_matches([',', ';', ')', ']']);
+    let (num, scale) = if let Some(v) = s.strip_suffix("µs").or_else(|| s.strip_suffix("us")) {
+        (v, 0.001)
+    } else if let Some(v) = s.strip_suffix("ns") {
+        (v, 0.000_001)
+    } else if let Some(v) = s.strip_suffix("ms") {
+        (v, 1.0)
+    } else {
+        (s.strip_suffix('s')?, 1000.0)
+    };
+    let val = num.parse::<f64>().ok()?;
+    (val.is_finite() && val >= 0.0).then_some(val * scale)
+}
+
+/// Extracts `(plain_hits, excl_hits)` numeric pairs per term from `rust-search` exclusion bench output.
+pub fn parse_search_hits(output: &str) -> BTreeMap<String, (u64, u64)> {
+    let mut out = BTreeMap::new();
+    for line in output.lines() {
+        let t = line.trim();
+        let Some(term) = t.strip_prefix("[\"").and_then(|s| s.split("\"]").next()) else { continue };
+        let Some((_, after_colon)) = t.split_once("]:") else { continue };
+        let Some((plain_part, excl_part)) = after_colon.split_once("with 4 exclusions") else { continue };
+        let parse_hits = |seg: &str| -> Option<u64> {
+            seg.split_whitespace().zip(seg.split_whitespace().skip(1))
+                .find(|(_, next)| *next == "hits")
+                .and_then(|(num, _)| num.parse::<u64>().ok())
+        };
+        if let (Some(plain), Some(excl)) = (parse_hits(plain_part), parse_hits(excl_part)) {
+            out.insert(term.to_owned(), (plain, excl));
+        }
+    }
+    out
+}
+
+/// Extracts inner benchmark timings from known WinRust bench output lines (stdout + stderr).
+pub fn parse_inner_timings(output: &str) -> BTreeMap<String, f64> {
+    let mut out = BTreeMap::new();
+    for line in output.lines() {
+        let t = line.trim();
+        // rust-search bench_exclusions: ["name_77"]: 11110 hits in 5.58ms; with 4 exclusions 11110 hits in 5.71ms
+        if t.starts_with("[\"") && t.contains("hits in ") {
+            if let Some(term) = t.strip_prefix("[\"").and_then(|s| s.split("\"]").next()) {
+                let parts: Vec<&str> = t.split("hits in ").collect();
+                if parts.len() >= 2 {
+                    if let Some(tok) = parts[1].split_whitespace().next() {
+                        if let Some(ms) = parse_duration_ms(tok) {
+                            out.insert(format!("{term}_plain_ms"), ms);
+                        }
+                    }
+                }
+                if parts.len() >= 3 {
+                    if let Some(tok) = parts[2].split_whitespace().next() {
+                        if let Some(ms) = parse_duration_ms(tok) {
+                            out.insert(format!("{term}_excl_ms"), ms);
+                        }
+                    }
+                }
+            }
+        }
+        // rust-search bench_snapshot: snapshot 53 MB: write 33.42ms, load+validate 24.42ms
+        if t.starts_with("snapshot ") && t.contains("write ") && t.contains("load+validate ") {
+            if let Some(tok) = t.split("write ").nth(1).and_then(|s| s.split_whitespace().next()) {
+                if let Some(ms) = parse_duration_ms(tok) {
+                    out.insert("snapshot_write_ms".into(), ms);
+                }
+            }
+            if let Some(tok) = t.split("load+validate ").nth(1).and_then(|s| s.split_whitespace().next()) {
+                if let Some(ms) = parse_duration_ms(tok) {
+                    out.insert("snapshot_load_ms".into(), ms);
+                }
+            }
+        }
+        // zipx::tests::bench: BENCH sources ... in 12.3ms (inflate 4.5ms), zip crate ... in 18.2ms
+        if let Some(rest) = t.strip_prefix("BENCH ") {
+            let name = rest.split_whitespace().next().unwrap_or("case");
+            if let Some(after_in) = rest.split(" B in ").nth(1) {
+                if let Some(tok) = after_in.split_whitespace().next() {
+                    if let Some(ms) = parse_duration_ms(tok) {
+                        out.insert(format!("zipx_{name}_ours_ms"), ms);
+                    }
+                }
+            }
+            if let Some(after_inf) = rest.split("(inflate ").nth(1) {
+                if let Some(tok) = after_inf.split_whitespace().next() {
+                    if let Some(ms) = parse_duration_ms(tok) {
+                        out.insert(format!("zipx_{name}_inflate_ms"), ms);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Protects Cargo JSON artifact extraction against picking wrong or stale executables.
+    // Detects missing profile.test filter, wrong target kind, or ambiguous matches.
+    // Needs: none. Breadcrumb: tools/winrust-bench/src/prebuild.rs.
+    #[test]
+    fn parse_artifact_executable_selects_exact_test_binary_and_rejects_ambiguity() {
+        let stream = concat!(
+            r#"{"reason":"compiler-artifact","profile":{"test":false},"target":{"name":"rs","kind":["bin"]},"executable":"C:\\stale\\rs.exe"}"#, "\n",
+            r#"{"reason":"compiler-artifact","profile":{"test":true},"target":{"name":"rs","kind":["bin"]},"executable":"C:\\fresh\\rs-abc.exe"}"#, "\n",
+            r#"{"reason":"build-finished","success":true}"#
+        );
+        let exe = parse_artifact_executable(stream, "bin", "rs").unwrap();
+        assert_eq!(exe, PathBuf::from(r"C:\fresh\rs-abc.exe"));
+        assert!(parse_artifact_executable(stream, "test", "rs").is_err());
+        let dup = format!("{stream}\n{{\"reason\":\"compiler-artifact\",\"profile\":{{\"test\":true}},\"target\":{{\"name\":\"rs\",\"kind\":[\"bin\"]}},\"executable\":\"C:\\\\dup.exe\"}}");
+        assert!(parse_artifact_executable(&dup, "bin", "rs").is_err());
+    }
+
+    // Protects zero-test selector detection and inner benchmark timing extraction.
+    // Detects missing summary matches or broken us/ms/s duration parsing.
+    // Needs: none. Breadcrumb: tools/winrust-bench/src/prebuild.rs.
+    #[test]
+    fn parses_test_counts_and_rust_search_inner_timings() {
+        assert_eq!(parse_tests_passed("test result: ok. 0 passed; 0 failed; 6 ignored"), Some(0));
+        assert_eq!(parse_tests_passed("test result: ok. 1 passed; 0 failed; 5 ignored"), Some(1));
+        assert_eq!(parse_tests_passed("no summary line"), None);
+
+        let out = "[\"name_77\"]: 11110 hits in 5.58ms; with 4 exclusions 11110 hits in 5710µs\n\
+                   [\"file\"]: 1499900 hits in 5.31ms; with 4 exclusions 1499900 hits in 9.44ms\n\
+                   snapshot 53 MB: write 33.42ms, load+validate 0.025s\n";
+        let m = parse_inner_timings(out);
+        assert!((m["name_77_plain_ms"] - 5.58).abs() < 1e-6);
+        assert!((m["name_77_excl_ms"] - 5.71).abs() < 1e-6);
+        assert!((m["snapshot_write_ms"] - 33.42).abs() < 1e-6);
+        assert!((m["snapshot_load_ms"] - 25.0).abs() < 1e-6);
+        let hits = parse_search_hits(out);
+        assert_eq!(hits.get("name_77"), Some(&(11110, 11110)));
+        assert_eq!(hits.get("file"), Some(&(1499900, 1499900)));
+    }
+}

@@ -1,0 +1,403 @@
+{
+  "schema": "winrust.catalog.v1",
+  "targets": [
+    {
+      "id": "rust-search",
+      "component": "plugins/rust-search",
+      "windows_target": "Windows Search (WSearch) / SearchHost / dir /s",
+      "parity": "partial",
+      "implemented_capabilities": [
+        "NTFS MFT + USN journal indexing over named pipe",
+        "Alt+Space / Win+R / Win+S / Win+Q launcher with calculator and wildcards",
+        "Bounded top-1000 per-worker candidate selection for pages 1-10",
+        "Content search (text:) and sandboxed Rhai/command mods"
+      ],
+      "missing_capabilities": [
+        "Non-NTFS volume indexing without directory-walk fallback",
+        "ASCII prepared first-byte matching benchmark",
+        "Read-only PowerShell consumer over common::search"
+      ],
+      "budgets": { "max_peak_ws_mib": 160.0 }
+    },
+    {
+      "id": "rust-explorer",
+      "component": "plugins/rust-explorer",
+      "windows_target": "Windows File Explorer / IFileOperation / Compress-Archive",
+      "parity": "partial",
+      "implemented_capabilities": [
+        "Tabbed file manager, desktop renderer, Recycle Bin, BitLocker unlock",
+        "Parallel SSD / unbuffered large-file copier and multi-core ZIP/7z engine",
+        "ZIP virtual browsing, details pane, long paths (>260 chars), drag/tear-off tabs",
+        "Optional native desktop compatibility mode"
+      ],
+      "missing_capabilities": [
+        "MTP phone move/cut and live delete/drag-drop validation",
+        "Network neighborhood entry and visible left-pane scrollbar",
+        "Microsoft Pinyin candidate window fix on Windows 10 (issue #1120)"
+      ]
+    },
+    {
+      "id": "winrust-picker",
+      "component": "plugins/rust-explorer/picker",
+      "windows_target": "GetOpenFileNameW / IFileOpenDialog",
+      "parity": "implemented",
+      "implemented_capabilities": [
+        "In-process WinRust Open dialog linked by wintools, rust-settings, rtaskmgr-win32, rust-explorer",
+        "Opt-in out-of-process WinEvent companion with native dialog fallback",
+        "Isolated private-desktop performance and handle/GDI/USER telemetry test"
+      ],
+      "missing_capabilities": [
+        "Save As and folder selection stay native by design",
+        "Multi-select and virtual shell locations fall back to Windows dialog"
+      ],
+      "budgets": { "max_peak_ws_mib": 64.0, "max_handles": 250 }
+    },
+    {
+      "id": "rtaskmgr-win32",
+      "component": "plugins/rtaskmgr-win32",
+      "windows_target": "Taskmgr.exe",
+      "parity": "partial",
+      "implemented_capabilities": [
+        "IFEO Debugger replacement for taskmgr.exe with crash fallback",
+        "CPU/RAM/Disk/Ethernet/GPU/NPU performance graphs and 64-bit affinity",
+        "Startup boot-impact log, What's slow DPC/hang diagnostics, reversible Speed profiles"
+      ],
+      "missing_capabilities": [
+        "Explicit gap handling for invalid/reversed CPU counter deltas vs zero idle",
+        "Per-disk IOCTL_DISK_PERFORMANCE paging alert",
+        "Live Windows 11 VM verification of all Speed profile toggles"
+      ]
+    },
+    {
+      "id": "topbar",
+      "component": "plugins/topbar + ReShell",
+      "windows_target": "Shell_TrayWnd (Windows Taskbar) / Start / Quick Settings",
+      "parity": "partial",
+      "implemented_capabilities": [
+        "Multi-monitor taskbar replacement, Start menu, Quick Settings, Volume Mixer",
+        "Dynamic Island, calendar/notifications, Win+Shift+S/R snip and MP4 recording",
+        "13 styles including GPU Liquid Glass Oxid dock, ReShell hotkeys and watchdog"
+      ],
+      "missing_capabilities": [
+        "Drag-to-unpin button off the bar (issue #6)",
+        "Pinning running apps preserving command-line arguments (issue #79)",
+        "Full Windows 11 Snap Assist suggestion step (issue #78)",
+        "Win+. emoji panel without Explorer (issue #65)"
+      ],
+      "budgets": { "max_peak_ws_mib": 80.0 }
+    },
+    {
+      "id": "rust-settings",
+      "component": "plugins/rust-settings + plugins/rs-wallpaper",
+      "windows_target": "ms-settings: (Windows Settings)",
+      "parity": "partial",
+      "implemented_capabilities": [
+        "16-page native Settings app (Display, Sound, Power, Network/802.1X/VPN, BT, Apps, Update, Security)",
+        "Windows 11 24H2/25H2 Raised Desktop video wallpaper hosting via rs-wallpaper",
+        "Explorer context-menu blocker, Personalization, WinRust Updates channel controls"
+      ],
+      "missing_capabilities": [
+        "Remaining rare ms-settings pages still delegate to Explorer-hosted Settings app",
+        "Live hardware verification for 802.1X, VPN dial, BT pairing, and multi-monitor drag"
+      ]
+    },
+    {
+      "id": "wintools",
+      "component": "plugins/wintools",
+      "windows_target": "notepad.exe / calc.exe / regedit.exe / eventvwr / devmgmt / diskmgmt / wmplayer",
+      "parity": "partial",
+      "implemented_capabilities": [
+        "Single-binary multi-dispatch for Notepad, Calculator, RegEdit, Event Viewer, Device Manager, Disk Management, Media Player, Notify",
+        "IFEO redirects with registry backup before deletion and non-system disk guardrails"
+      ],
+      "missing_capabilities": [
+        "Windows 98/7 visual theme parity across all sub-tools (issue #101)",
+        "End-to-end live VM tests for disk formatting and registry permission edits"
+      ]
+    },
+    {
+      "id": "wiztree-rsdu",
+      "component": "plugins/wiztree + plugins/rs-du",
+      "windows_target": "TreeSize / Disk Cleanup / NTFS dir walks",
+      "parity": "partial",
+      "implemented_capabilities": [
+        "NTFS MFT and ReFS/FAT/exFAT directory-walk disk analysis via common::mft",
+        "Tiered cache cleaner with 30-day admin-owned quarantine and --json output"
+      ],
+      "missing_capabilities": [
+        "Duplicate file finder (size -> partial hash -> full hash)",
+        "LCN-ordered merged double-buffered MFT reader for HDDs",
+        "Live verification of DISM and hibernation-size cleaner options"
+      ]
+    },
+    {
+      "id": "photoview",
+      "component": "plugins/photoview",
+      "windows_target": "Windows Photos",
+      "parity": "implemented",
+      "implemented_capabilities": [
+        "WIC decoding, EXIF orientation, prefetch cache, file-ID stamp verification before Delete/reuse",
+        "Open-with registration without hijacking defaults"
+      ],
+      "missing_capabilities": [
+        "Live visual check of EXIF orientations 5 and 7",
+        "Automated visual regression diff against reference fixtures"
+      ]
+    },
+    {
+      "id": "rust-shortcuts",
+      "component": "plugins/rust-shortcuts",
+      "windows_target": "Windows Keyboard Shortcut Management",
+      "parity": "implemented",
+      "implemented_capabilities": [
+        "Centralized shortcuts.txt registry for 6 WinRust tools with conflict detection and live reload"
+      ],
+      "missing_capabilities": [
+        "Inline active keybinding preview inside rust-settings Shortcuts page"
+      ]
+    },
+    {
+      "id": "plugin-launcher",
+      "component": "src/ (plugin-launcher.exe)",
+      "windows_target": "Windows Shell Install / Update / Rollback Lifecycle",
+      "parity": "partial",
+      "implemented_capabilities": [
+        "Single-file installer with per-SID HKCU resolution and Ed25519 signed Stable/Dev updater",
+        "Dry-run JSON preview and per-plugin change journal"
+      ],
+      "missing_capabilities": [
+        "Clean Windows 11 VM end-to-end install/uninstall/rollback/reboot verification",
+        "Single unified undo journal replacing remaining hand-written uninstallers",
+        "Native Win32 registry calls replacing remaining reg.exe/sc.exe in src/install/",
+        "Authenticode code signing (SignPath Foundation)"
+      ]
+    },
+    {
+      "id": "debloat-purge",
+      "component": "plugins/debloat + plugins/purge",
+      "windows_target": "Manual telemetry / inbox app removal",
+      "parity": "partial",
+      "implemented_capabilities": [
+        "Reversible service/task/policy groups with undo log (debloat)",
+        "Dry-run list and protected-package guards (purge)"
+      ],
+      "missing_capabilities": [
+        "Safe HDD profile preset integrated with undo verification",
+        "Clean VM round-trip verification of --apply and --undo"
+      ]
+    },
+    {
+      "id": "future-services-msc",
+      "component": "unassigned",
+      "windows_target": "services.msc (Services Management Console)",
+      "parity": "future-unscoped",
+      "implemented_capabilities": [],
+      "missing_capabilities": ["Not yet scoped as a WinRust replacement target"]
+    },
+    {
+      "id": "future-taskschd-msc",
+      "component": "unassigned",
+      "windows_target": "taskschd.msc (Task Scheduler)",
+      "parity": "future-unscoped",
+      "implemented_capabilities": [],
+      "missing_capabilities": ["Not yet scoped as a WinRust replacement target"]
+    },
+    {
+      "id": "future-resmon",
+      "component": "unassigned",
+      "windows_target": "resmon.exe (Resource Monitor)",
+      "parity": "future-unscoped",
+      "implemented_capabilities": [],
+      "missing_capabilities": ["Not yet scoped as a WinRust replacement target"]
+    },
+    {
+      "id": "future-msinfo32",
+      "component": "unassigned",
+      "windows_target": "msinfo32.exe (System Information)",
+      "parity": "future-unscoped",
+      "implemented_capabilities": [],
+      "missing_capabilities": ["Not yet scoped as a WinRust replacement target"]
+    },
+    {
+      "id": "future-print-queue-ocr",
+      "component": "unassigned",
+      "windows_target": "Windows Print Queue / Capture OCR",
+      "parity": "future-unscoped",
+      "implemented_capabilities": [],
+      "missing_capabilities": ["Not yet scoped as a WinRust replacement target"]
+    },
+    {
+      "id": "future-console-host",
+      "component": "unassigned",
+      "windows_target": "conhost.exe / Windows Terminal",
+      "parity": "future-unscoped",
+      "implemented_capabilities": [],
+      "missing_capabilities": ["Not yet scoped as a WinRust replacement target"]
+    }
+  ],
+  "cases": [
+    {
+      "id": "self-probe",
+      "target_id": "plugin-launcher",
+      "lane": "bench",
+      "tier": "fast",
+      "description": "Measure winrust-bench live child handle/RAM/Job Object telemetry over a 120 ms hold.",
+      "program": "SELF",
+      "args": ["--probe-hold-ms", "120"],
+      "cwd": ".",
+      "timeout_secs": 30,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "expect": { "output_contains": ["winrust-bench probe ok"] }
+    },
+    {
+      "id": "deps-parity",
+      "target_id": "rust-search",
+      "lane": "unit",
+      "tier": "fast",
+      "description": "Verify sha2 and zip versions match across root and rust-search Cargo.lock files.",
+      "program": "pwsh",
+      "args": ["-NoProfile", "-File", "scripts/check.ps1", "-DependenciesOnly"],
+      "cwd": ".",
+      "timeout_secs": 60,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "expect": { "output_contains": ["Shared dependencies: sha2 v", "zip v"] }
+    },
+    {
+      "id": "unit-workspace",
+      "target_id": "plugin-launcher",
+      "lane": "unit",
+      "tier": "full",
+      "description": "Run locked workspace unit and integration tests matching CI.",
+      "program": "cargo",
+      "args": ["test", "--locked", "--workspace"],
+      "cwd": ".",
+      "timeout_secs": 600,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "expect": { "min_tests_passed": 1 }
+    },
+    {
+      "id": "unit-rust-search",
+      "target_id": "rust-search",
+      "lane": "unit",
+      "tier": "full",
+      "description": "Run locked rust-search unit and pagination tests (separate unwind root).",
+      "program": "cargo",
+      "args": ["test", "--locked", "--manifest-path", "plugins/rust-search/Cargo.toml"],
+      "cwd": ".",
+      "timeout_secs": 300,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "expect": { "min_tests_passed": 1 }
+    },
+    {
+      "id": "feature-check-photoview",
+      "target_id": "photoview",
+      "lane": "functional",
+      "tier": "fast",
+      "description": "Verify photoview compiles standalone without workspace feature unification.",
+      "program": "cargo",
+      "args": ["check", "--locked", "-p", "photoview", "--all-targets"],
+      "cwd": ".",
+      "timeout_secs": 180,
+      "requires_admin": false,
+      "requires_live_vm": false
+    },
+    {
+      "id": "bench-search-exclusions",
+      "target_id": "rust-search",
+      "lane": "bench",
+      "tier": "bench",
+      "description": "Prebuild rs bench exe via Cargo JSON and run exact 1.5M-name exclusion benchmark directly.",
+      "prebuild": {
+        "manifest_path": "plugins/rust-search/Cargo.toml",
+        "profile": "bench",
+        "target_kind": "bin",
+        "target_name": "rs"
+      },
+      "args": ["tests::bench_exclusions_over_1_5m_names_six_folders_deep", "--exact", "--ignored", "--nocapture"],
+      "cwd": ".",
+      "timeout_secs": 180,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "fixture": { "seed": "deterministic-range-100..1500000", "count": 1499906 },
+      "expect": {
+        "exact_tests_passed": 1,
+        "expected_search_hits": { "name_77": [11110, 11110], "file": [1499900, 1499900] }
+      }
+    },
+    {
+      "id": "bench-search-snapshot",
+      "target_id": "rust-search",
+      "lane": "bench",
+      "tier": "bench",
+      "description": "Prebuild rs bench exe via Cargo JSON and run exact 1.5M-name snapshot write/read benchmark directly.",
+      "prebuild": {
+        "manifest_path": "plugins/rust-search/Cargo.toml",
+        "profile": "bench",
+        "target_kind": "bin",
+        "target_name": "rs"
+      },
+      "args": ["tests::bench_snapshot_of_1_5m_names", "--exact", "--ignored", "--nocapture"],
+      "cwd": ".",
+      "timeout_secs": 180,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "fixture": { "seed": "deterministic-range-1..1500000", "count": 1499999 },
+      "expect": { "exact_tests_passed": 1, "output_contains": ["snapshot ", "load+validate "] }
+    },
+    {
+      "id": "bench-zipx-core",
+      "target_id": "rust-explorer",
+      "lane": "bench",
+      "tier": "bench",
+      "description": "Prebuild rust-explorer bench exe for zipx deflate/inflate throughput comparison (does not assert round-trip byte parity).",
+      "prebuild": {
+        "package": "rust-explorer",
+        "profile": "bench",
+        "target_kind": "bin",
+        "target_name": "rust-explorer"
+      },
+      "args": ["zipx::tests::bench", "--exact", "--ignored", "--nocapture"],
+      "cwd": "plugins/rust-explorer",
+      "timeout_secs": 180,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "expect": { "exact_tests_passed": 1, "output_contains": ["BENCH sources"] }
+    },
+    {
+      "id": "e2e-picker-isolated",
+      "target_id": "winrust-picker",
+      "lane": "e2e-isolated",
+      "tier": "e2e-isolated",
+      "description": "Prebuild winrust-picker desktop test and run on a private CreateDesktopW.",
+      "prebuild": {
+        "package": "winrust-picker",
+        "profile": "release",
+        "target_kind": "test",
+        "target_name": "desktop"
+      },
+      "args": ["native_open", "--exact", "--ignored", "--nocapture"],
+      "cwd": ".",
+      "timeout_secs": 180,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "expect": { "exact_tests_passed": 1, "output_contains": ["ready_ms,listed_ms"] }
+    },
+    {
+      "id": "vm-install-rollback",
+      "target_id": "plugin-launcher",
+      "lane": "e2e-vm",
+      "tier": "e2e-vm",
+      "description": "Full install, reboot, and rollback verification on a disposable Windows 11 VM (Phase 2 adapter pending).",
+      "program": "UNIMPLEMENTED",
+      "args": [],
+      "cwd": ".",
+      "timeout_secs": 600,
+      "requires_admin": true,
+      "requires_live_vm": true
+    }
+  ]
+}

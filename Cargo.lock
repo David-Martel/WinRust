@@ -4062,6 +4062,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "winrust-bench"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "windows-sys 0.61.2",
+ "winrust-common",
+]
+
+[[package]]
 name = "winrust-common"
 version = "0.1.0"
 dependencies = [
