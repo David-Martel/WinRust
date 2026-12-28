@@ -349,6 +349,25 @@
       "expect": { "exact_tests_passed": 1, "output_contains": ["snapshot ", "load+validate "] }
     },
     {
+      "id": "bench-zip-pack-streams",
+      "target_id": "rust-explorer",
+      "lane": "bench",
+      "tier": "bench",
+      "description": "Pack eight 12 MiB entries, verify counters and compare every extracted byte. Includes fixture setup and verification in wall time.",
+      "prebuild": {
+        "package": "rust-explorer",
+        "profile": "bench",
+        "target_kind": "bin",
+        "target_name": "rust-explorer"
+      },
+      "args": ["jobs::archive::tests::bench_pack_streams", "--exact", "--ignored", "--nocapture"],
+      "cwd": "plugins/rust-explorer",
+      "timeout_secs": 180,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "expect": { "exact_tests_passed": 1, "output_contains": ["BENCH pack verified 8 entries 100663296 B in "] }
+    },
+    {
       "id": "bench-zipx-core",
       "target_id": "rust-explorer",
       "lane": "bench",

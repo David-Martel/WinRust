@@ -104,3 +104,29 @@ Push to origin and open a PR explicitly against David-Martel/WinRust. Check revi
 Verify the merged tree against the tested commit before retiring the branch. The fork builds test artifacts.
 The upstream developer release job is restricted to HuhDept. Keep installation, signing, update channels
 and shell replacement separately authorized. Validate installation and rollback in a disposable Windows VM.
+
+## Measure ZIP packing
+
+From the repository root, run this [harness case](../../tools/winrust-bench/targets.json)
+on each revision with the same [fixture](../../plugins/rust-explorer/src/jobs/archive.rs).
+The harness needs Cargo on PATH and space for a 12 MiB source and its 96 MiB archive.
+
+```powershell
+cargo run --locked -p winrust-bench -- run --case bench-zip-pack-streams --max-jobs 8 --warmup 1 --iterations 7 --out target/zip-run.json
+```
+
+The fixture packs eight names from one deterministic source. It checks file and byte
+counters, decompresses each named entry with an independent reader and compares every
+block through EOF. A missing selector or completion marker fails the run. Compare peak
+working set, CPU and wall time together. Wall time includes setup and validation.
+The report's `inner_ms.zipx_pack_ours_ms` measures only the writer. Run `bench-zipx-core` separately for codec
+throughput. Neither fixture measures shell responsiveness or spinning disk throughput.
+
+The trial of [upstream #4341](https://github.com/HuhDept/WinRust/commit/bf45d787e006a768a1faf5af0a77cc6604259b5e)
+against `f52f95ad` on Windows x64 with Rust 1.101.0 and warm bench binaries cut peak
+working set from 244,492 to 23,564 KiB. Median elapsed time rose from 466 to 2,051 ms
+over seven samples per revision. The writer alone went from 400 to 1,971 ms.
+At 12 MiB the patch switches from parallel preparation to serial streaming. Keep the
+fork's current writer pending a trial that limits total bytes in flight while retaining
+parallelism. Check growing files, cancellation, small inputs, compressible content and
+Windows ZIP compatibility before adopting a new cutover.
