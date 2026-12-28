@@ -20,6 +20,7 @@ Nested `AGENTS.md` files are loaded by most tools when you work in that folder; 
 | `common/` (texts, style, registry, MFT) | `common/AGENTS.md` |
 | `plugins/topbar`, `plugins/rust-explorer`, `plugins/rust-search`, `plugins/rtaskmgr-win32`, `plugins/rust-settings`, `plugins/wintools` | the `AGENTS.md` in that folder |
 | `mods/` | `mods/README.md` |
+| cross-agent skills, MCP/CLI layering, and tool routing | [docs/agents/skills-and-tooling.md](docs/agents/skills-and-tooling.md) and [`.agents/skills/`](.agents/skills/) |
 
 ## Check every change
 
