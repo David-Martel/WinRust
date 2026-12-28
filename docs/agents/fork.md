@@ -5,6 +5,16 @@ Its main branch carries the [toolchain pin](../../rust-toolchain.toml), [build p
 and [CargoTools session](../../scripts/enter-fleet.ps1). Keep the search service's unwind behavior and the
 static runtime. Test launcher scripting compatibility before updating Rhai beyond 1.27.
 
+## Check Task Manager memory accounting
+
+Run `cargo run --locked -p winrust-bench -- run --case unit-memory-composition`
+to verify [the memory bar](../../plugins/rtaskmgr-win32/src/draw/perf_items.rs)
+without starting Task Manager. The [two fixtures](../../plugins/rtaskmgr-win32/src/draw/mod.rs)
+check that modified pages count once and that separately sampled counters cannot
+overfill either segment. The [catalog](../../tools/winrust-bench/targets.json) requires
+both tests to pass. The sidebar reports total minus available, including modified
+pages. The detailed in-use value excludes the separate modified segment.
+
 ## Configure a trusted checkout
 
 Run these commands in a fresh clone of [the fork](https://github.com/David-Martel/WinRust).

@@ -420,6 +420,20 @@
       "expect": { "min_tests_passed": 1 }
     },
     {
+      "id": "unit-memory-composition",
+      "target_id": "rtaskmgr-win32",
+      "lane": "unit",
+      "tier": "fast",
+      "description": "Verify the Task Manager memory bar and detail values against consistent and skewed synthetic page counts.",
+      "program": "cargo",
+      "args": ["test", "--locked", "-p", "rtaskmgr-win32", "--bin", "rtaskmgr-win32", "draw::tests::memory_composition_"],
+      "cwd": ".",
+      "timeout_secs": 240,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "expect": { "exact_tests_passed": 2 }
+    },
+    {
       "id": "unit-wintools",
       "target_id": "wintools",
       "lane": "unit",
