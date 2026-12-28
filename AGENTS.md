@@ -1,5 +1,8 @@
 # WinRust: notes for coding agents
 
+For David-Martel/WinRust, follow [fork maintenance](docs/agents/fork.md) before syncing upstream,
+changing the toolchain or publishing a build. Keep Git Guard's global hooks and review upstream changes on a branch.
+
 `plugin-launcher.exe` installs and removes plugins that replace parts of Windows. User docs: `README.md`, plans: `ROADMAP.md`.
 
 ## Read first, by task

@@ -1,0 +1,35 @@
+name: Upstream review
+on:
+  schedule:
+    - cron: '23 11 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.repository == 'David-Martel/WinRust'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Compare public main branches without checking out upstream code
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init --bare comparison.git
+          cd comparison.git
+          git fetch --no-tags https://github.com/David-Martel/WinRust.git refs/heads/main:refs/heads/fork
+          git fetch --no-tags https://github.com/HuhDept/WinRust.git refs/heads/main:refs/heads/parent
+          git merge-base fork parent
+          git rev-list --right-only --cherry-pick --no-merges --reverse fork...parent > candidates
+          {
+            echo '## Upstream patches to review'
+            echo "Fork $(git rev-parse fork) · upstream $(git rev-parse parent)"
+            echo "Candidate count $(wc -l < candidates)"
+            echo 'Review merge resolutions separately in the full comparison.'
+            echo "[Compare branches](https://github.com/David-Martel/WinRust/compare/$(git rev-parse fork)...HuhDept:WinRust:main)"
+            while read -r oid; do
+              echo "- [${oid:0:12}](https://github.com/HuhDept/WinRust/commit/$oid)"
+            done < <(head -100 candidates)
+          } >> "$GITHUB_STEP_SUMMARY"
