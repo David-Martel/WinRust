@@ -446,6 +446,59 @@ mod tests {
     }
 
     #[test]
+    fn memory_composition_counts_modified_pages_once() {
+        const MB: u64 = 1 << 20;
+        let mut d = Data::new(crate::store::Settings::default());
+        // Windows' "available" is standby + free, so `mem_used` includes the modified pages
+        (d.mem_total, d.mem_used) = (64_000 * MB, 12_000 * MB);
+        (d.sample.mem_modified, d.sample.mem_standby, d.sample.mem_free) = (1_200 * MB, 9_800 * MB, 42_200 * MB);
+        let items = perf_items_for(&d, Some(PerfKind::Mem));
+        let mem = items.iter().find(|i| i.kind == PerfKind::Mem).unwrap();
+        let (label, segs) = mem.composition.as_ref().unwrap();
+        let painted: f32 = segs.iter().map(|s| s.0).sum();
+        // what the bar leaves unpainted is the free memory
+        assert!((1.0 - painted - 42_200.0 / 64_000.0).abs() < 1e-4, "painted {painted}");
+        assert!((segs[0].0 - 10_800.0 / 64_000.0).abs() < 1e-4, "in use {}", segs[0].0);
+        let in_use = perf_items::gb(10_800 * MB);
+        assert!(label.contains(&in_use), "{label}");
+        assert!(mem.stats[0].1.starts_with(&in_use), "{}", mem.stats[0].1);
+        // the total in the list on the left still counts them
+        assert!(mem.line1.starts_with(&dec(12_000.0 / 1024.0, 1)), "{}", mem.line1);
+    }
+
+    #[test]
+    fn memory_composition_bounds_stale_counters() -> Result<(), &'static str> {
+        // PDH and sysinfo sample independently. A stale page count cannot consume
+        // more than its parent segment or wrap the cached total in perf_items_for.
+        const MB: u64 = 1 << 20;
+        let mut d = Data::new(crate::store::Settings::default());
+        (d.mem_total, d.mem_used) = (8192 * MB, 2048 * MB);
+        (d.sample.mem_modified, d.sample.mem_standby) = (4096 * MB, 8192 * MB);
+        d.procs.push(crate::data::Proc {
+            pid: 1, ppid: 0, name: "Memory Compression".into(), exe: None, cmd: String::new(), start_time: 0,
+            cpu: 0.0, avg: 0.0, mem: 1024 * MB, commit: 0, disk: 0.0, net: 0.0,
+            gpu: 0.0, reasons: vec![], title: None, user: String::new(),
+        });
+        let items = perf_items_for(&d, Some(PerfKind::Mem));
+        let mem = items.iter().find(|i| i.kind == PerfKind::Mem).ok_or("missing memory item")?;
+        let (label, segments) = mem.composition.as_ref().ok_or("missing composition")?;
+        assert_eq!(segments.iter().map(|s| s.0).collect::<Vec<_>>(), [0.0, 0.25, 0.75]);
+        for bytes in [2048 * MB, 6144 * MB] { assert!(label.contains(&perf_items::gb(bytes)), "{label}"); }
+        assert_eq!(mem.stats.first().ok_or("missing in-use statistic")?.1, perf_items::gb(0));
+        assert_eq!(mem.stats.get(3).ok_or("missing cache statistic")?.1, perf_items::gb(8192 * MB));
+
+        // Available is 6 GiB. A late free counter must not contradict the unpainted 4 GiB.
+        (d.sample.mem_modified, d.sample.mem_standby, d.sample.mem_free) = (0, 2048 * MB, 1024 * MB);
+        let refreshed = perf_items_for(&d, Some(PerfKind::Mem));
+        let m = refreshed.iter().find(|i| i.kind == PerfKind::Mem).ok_or("missing memory item")?;
+        let (label, segments) = m.composition.as_ref().ok_or("missing composition")?;
+        assert_eq!(segments.iter().map(|s| s.0).collect::<Vec<_>>(), [0.25, 0.25]);
+        assert!(label.contains(&perf_items::gb(4096 * MB)), "{label}");
+        assert!(m.stats.first().ok_or("missing in-use statistic")?.1.contains(&perf_items::gb(1024 * MB)));
+        Ok(())
+    }
+
+    #[test]
     fn split_header_keeps_short_titles_and_labels_untruncated() {
         // "Disk 0 (D:)" (130 px) + "WHALEKOM SSD 256GB" (210 px) in 490 px: both fit cleanly
         let (lr, rl) = split_header(0, 490, 130, 210, 12);
