@@ -55,6 +55,21 @@ For CPU sampling, add `--no-run` before the test filter and pass the reported te
 `samply record --save-only --output target/query.json -- <exe> <selector> --exact --ignored --nocapture`.
 Keep its matching PDB. Never run the entire ignored suite on a live machine.
 
+### Check benchmark inputs before timing
+
+Run `cargo test --locked -p winrust-bench catalog::tests` and
+`cargo clippy --locked -p winrust-bench --all-targets -- -D warnings`.
+The [parser](../../tools/winrust-bench/src/catalog/parse.rs) denies panic shortcuts,
+unchecked indexing, truncating casts and discarded must-use results. Use a fallible
+conversion and return the case or target index and field on failure. Omit optional
+strings to select defaults. Null, blank or mistyped strings are errors, as are
+blank output checks and handle budgets outside `1..=u32::MAX`. Empty child arguments
+remain valid. Case IDs must be unique ignoring ASCII case, with no outer spaces,
+and follow the [Windows name rules](../../common/src/store/install.rs) for artifact safety.
+The [boundary test](../../tools/winrust-bench/src/catalog/mod.rs)
+checks both sides without launching the configured commands. See the
+[benchmark architecture](test-bench-architecture.md) for execution and reporting.
+
 ## The check that decides if a change is good
 
 ```powershell

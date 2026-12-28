@@ -30,6 +30,48 @@ fn run_cli(args: &[&str]) -> (i32, String, String) {
     )
 }
 
+// Protects catalog consumers against measuring an unintended Cargo profile.
+// Detects invalid options reaching discovery or execution, or error text on stdout.
+// Needs only a temporary catalog. Breadcrumb: src/catalog/parse.rs and src/main.rs.
+#[test]
+fn catalog_commands_reject_invalid_profiles_and_agree_on_valid_inputs() {
+    let tmp = TempDir::new("profile-contract");
+    let file = tmp.0.join("catalog.json");
+    let path = file.to_string_lossy();
+    let mut catalog = serde_json::json!({
+        "schema":"winrust.catalog.v1",
+        "targets":[{"id":"probe-target","component":"c","windows_target":"w","parity":"partial"}],
+        "cases":[{"id":"probe-case","target_id":"probe-target","lane":"bench","tier":"fast",
+            "description":"d","cwd":".","timeout_secs":10,"requires_admin":false,"requires_live_vm":false,
+            "prebuild":{"target_kind":"bin","target_name":"rs","profile":false}}]
+    });
+    fs::write(&file, catalog.to_string()).unwrap();
+    for command in ["list", "plan", "gaps", "run"] {
+        let mut args = vec![command, "--catalog", &path, "--format", "json"];
+        if command == "run" { args.extend(["--allow-custom-catalog", "--dry-run"]); }
+        let (code, out, err) = run_cli(&args);
+        assert_eq!(code, 2, "{command}: {err}");
+        assert!(out.is_empty(), "{command}: {out}");
+        assert!(err.contains("cases[0].prebuild") && err.contains("profile"), "{command}: {err}");
+    }
+    catalog["cases"][0]["prebuild"]["profile"] = "bench".into();
+    fs::write(&file, catalog.to_string()).unwrap();
+    for (command, items, id) in [
+        ("list", "cases", "probe-case"), ("plan", "plan", "probe-case"), ("gaps", "targets", "probe-target")
+    ] {
+        let (code, out, err) = run_cli(&[command, "--catalog", &path, "--format", "jsonl"]);
+        assert_eq!(code, 0, "{err}");
+        assert_eq!(out.lines().count(), 1);
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["schema"], "winrust.harness.v1");
+        assert_eq!(doc["command"], command);
+        assert_eq!(doc[items][0]["id"], id);
+        let (code, out, err) = run_cli(&[command, "--catalog", &path, "--format", "markdown"]);
+        assert_eq!(code, 0, "{err}");
+        assert!(out.contains(id), "{command}: {out}");
+    }
+}
+
 // Protects host probing and metadata JSON output for LLM and CI consumers.
 // Detects missing resource/metadata fields or zero CPU/RAM values on Windows.
 // Needs: none. Breadcrumb: tools/winrust-bench/src/resources.rs.
