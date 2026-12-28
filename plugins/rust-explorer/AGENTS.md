@@ -7,6 +7,14 @@ before attaching the handle. Otherwise [Windows frees it with the control](https
 See the [grouped reload](src/ui/tests.rs) and [virtual grid](src/ui/range_sel.rs) fixtures and
 the [production list views](src/handlers/mod.rs). Check the live style before attachment and verify both cleanup calls.
 
+Run the [shortcut arrow fixture](src/desk_arrow.rs) in its own process when changing bitmap ownership.
+`cargo test --locked -p rust-explorer --bin rust-explorer desk_arrow::tests::arrow_loads_from_imageres_and_sits_in_the_bottom_left -- --exact`
+must run one test. Clear the thread-local image cache before [GDI+ shutdown](https://learn.microsoft.com/en-us/windows/win32/api/gdiplusinit/nf-gdiplusinit-gdiplusshutdown).
+A concurrent test can keep GDI+ alive and hide disposal during thread teardown.
+The Rust review of `arrow_loads_from_imageres_and_sits_in_the_bottom_left` at blob
+`c27f0355457efc261ab9b6dae6a35351ac9b6ff5` accepted the cleanup order and retained the pixel checks.
+The stock image assertion assumes no custom shortcut icon override.
+
 | Path under `src/` | What |
 |---|---|
 | `actions/` | open, new, rename, paste (`pasted.rs`: select what came), properties and ZIP handling (`mod.rs`, submodules; `as_admin.rs` = a new item where only an administrator may write; `opening.rs` = what Enter and a double click open). |
