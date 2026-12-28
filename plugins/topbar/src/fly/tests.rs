@@ -2,6 +2,13 @@
 
 use super::*;
 
+// FH and FLY are thread-local, but START_HW and FLY_HW are process-wide.
+// Even closing a menu with no local HWND clears both in panel::detach_active.
+fn flyout_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(test)]
 mod tile_glide_tests {
     #[test]
@@ -187,6 +194,7 @@ mod fly_tests {
     fn dismissing_a_menu_drops_its_launcher_and_picking_runs_once() {
         use super::{close, pick_menu, MPICK};
         use std::rc::Rc;
+        let _guard = super::flyout_guard();
         let seen = Rc::new(std::cell::Cell::new(0));
         for choose in [false, true] {
             let value = seen.clone();
@@ -225,6 +233,7 @@ mod fly_tests {
         use std::cell::Cell;
         use std::ptr::null_mut;
         use std::rc::Rc;
+        let _guard = super::flyout_guard();
         MITEMS.set(vec![MItem::new("Speakers")]);
         MHEAD.set(Some((null_mut(), "\u{E767}", "Audio output".into(), String::new())));
         MBACK.set(None);
@@ -288,12 +297,9 @@ mod fly_tests {
 
     /// The Win button always opens Start: a press right after a close is not dropped, and a state left saying "open" with no
     /// window behind it (CreateWindowExW failed) does not turn the button into a close-only no-op.
-    // Both live Start-panel tests share process-global START_HW and Win32 foreground state.
-    static START_PANEL_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     #[test]
     fn win_button_always_opens_start() {
-        let _guard = START_PANEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = super::flyout_guard();
         unsafe {
             SetProcessDPIAware();
             init(GetModuleHandleW(null()));
@@ -338,6 +344,7 @@ mod fly_tests {
     #[test]
     fn oxid_close_destroys_window_immediately_without_ghost() {
         use super::*;
+        let _guard = super::flyout_guard();
         unsafe {
             let class = crate::wide("STATIC");
             let make = || CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.as_ptr(), null(), WS_POPUP, -32000, -32000, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null());
@@ -362,7 +369,7 @@ mod fly_tests {
     #[test]
     fn start_launch_destroys_flyout_without_ghost_before_launching() {
         use super::*;
-        let _guard = START_PANEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = super::flyout_guard();
         unsafe {
             let class = crate::wide("STATIC");
             let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.as_ptr(), null(), WS_POPUP, -32000, -32000, 10, 10, null_mut(), null_mut(), GetModuleHandleW(null()), null());
@@ -408,7 +415,7 @@ mod fly_tests {
 
     #[test]
     fn toggle_click_and_dismiss_message_close_open_start_panel() {
-        let _guard = START_PANEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = super::flyout_guard();
         unsafe {
             SetProcessDPIAware();
             init(GetModuleHandleW(null()));
@@ -431,7 +438,7 @@ mod fly_tests {
 
     #[test]
     fn repeated_menu_replaces_previous_window_cleanly_and_dismisses_on_esc() {
-        let _guard = START_PANEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = super::flyout_guard();
         unsafe {
             SetProcessDPIAware();
             init(GetModuleHandleW(null()));
@@ -460,7 +467,7 @@ mod fly_tests {
 
     #[test]
     fn orphaned_visible_flyout_window_self_destructs_on_click() {
-        let _guard = START_PANEL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = super::flyout_guard();
         unsafe {
             SetProcessDPIAware();
             init(GetModuleHandleW(null()));
@@ -938,6 +945,7 @@ mod classic_flyout_tests {
 
     #[test]
     fn overdue_ghost_is_swept_and_external_destroy_clears_open_state() {
+        let _guard = super::flyout_guard();
         assert!(!panel::ghost_overdue(0, 10_000));
         assert!(!panel::ghost_overdue(1_000, 1_499));
         assert!(panel::ghost_overdue(1_000, 1_500));
