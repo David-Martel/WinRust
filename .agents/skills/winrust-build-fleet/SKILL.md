@@ -15,9 +15,9 @@ Use this skill when building, checking, packaging, or diagnosing compiler/linker
 
 | Project | Manifest | Panic strategy | Output |
 |---|---|---|---|
-| Main workspace (installer, `common`, `ReShell`, plugins, tools) | [Cargo.toml](../../../Cargo.toml) | `abort` | `target/release/` |
-| Search service and launcher (`rs`, `rs-launcher`) | [plugins/rust-search/Cargo.toml](../../../plugins/rust-search/Cargo.toml) | `unwind` | `plugins/rust-search/target/release/` |
-| Liquid Glass renderer | [vendor/rust-glass/Cargo.toml](../../../vendor/rust-glass/Cargo.toml) | standalone | `vendor/rust-glass/target/` |
+| Main workspace (installer, `common`, `ReShell`, plugins, tools) | [Cargo.toml](../../../Cargo.toml) | `abort` in `[profile.release]` (dev/test unwind) | `target/release/` |
+| Search service and launcher (`rs`, `rs-launcher`) | [plugins/rust-search/Cargo.toml](../../../plugins/rust-search/Cargo.toml) | `unwind` (all profiles) | `plugins/rust-search/target/release/` |
+| Liquid Glass renderer (optional, excluded, no tracked lockfile) | [vendor/rust-glass/Cargo.toml](../../../vendor/rust-glass/Cargo.toml) | standalone | `vendor/rust-glass/target/` |
 
 Keep `plugins/rust-search` separate with its own `Cargo.lock` and `target/`. Service worker panics must unwind instead of terminating `rs.exe`.
 
@@ -26,7 +26,7 @@ Keep `plugins/rust-search` separate with its own `Cargo.lock` and `target/`. Ser
 - Compiler pin: [rust-toolchain.toml](../../../rust-toolchain.toml) (`1.101.0`, `minimal`, `clippy`, `rustfmt`).
 - Shared build flags: [.cargo/config.toml](../../../.cargo/config.toml) sets `-C target-feature=+crt-static` once for both the workspace and `plugins/rust-search`, disables registry-dependency debug info in dev (`debug = false`), and enables `line-tables-only` in `[profile.bench]`.
 - Formatting: [rustfmt.toml](../../../rustfmt.toml) disables `cargo fmt`. Match surrounding lines instead of reformatting files.
-- Keep `rhai` at `1.27` in `plugins/rust-search` until the multiline expression test in `plugins/rust-search/src/script.rs` is updated explicitly.
+- Keep `rhai = "1.27.0"` (caret requirement; `plugins/rust-search/Cargo.lock` currently pins `1.27.0`) until the multiline behavior test in `plugins/rust-search/src/script.rs` is updated explicitly.
 
 ## Opt-In Windows Fleet Session
 
@@ -44,14 +44,14 @@ Omit `-Jobs` on shared or memory-constrained hosts. [enter-fleet.ps1](../../../s
 
 | Goal | Command |
 |---|---|
-| Strict clippy + tests (both Cargo projects) | `powershell -ExecutionPolicy Bypass -File scripts\check.ps1` |
-| One workspace package | `powershell -ExecutionPolicy Bypass -File scripts\check.ps1 -p <pkg>` |
-| Shared lockfile parity (`sha2`, `zip`) | `powershell -ExecutionPolicy Bypass -File scripts\check.ps1 -DependenciesOnly` |
-| Plugins into `payload/` | `powershell -ExecutionPolicy Bypass -File scripts\build-plugins.ps1` |
-| Full installer (`plugin-launcher.exe`) | `powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1` |
+| Strict clippy + tests (both locked roots) | `pwsh -NoProfile -File scripts/check.ps1` |
+| One workspace package | `pwsh -NoProfile -File scripts/check.ps1 -p <pkg>` |
+| Shared lockfile parity (`sha2`, `zip`) | `pwsh -NoProfile -File scripts/check.ps1 -DependenciesOnly` |
+| Plugins into `payload/` | `pwsh -NoProfile -File scripts/build-plugins.ps1` |
+| Full installer (`plugin-launcher.exe`) | `pwsh -NoProfile -File scripts/build-all.ps1` |
 | Standalone package feature check | `cargo check --locked -p <pkg> --all-targets` |
 
-For `vendor/rust-glass`, run `cargo test` inside that directory when changing it.
+`vendor/rust-glass` is excluded from the workspace and has no tracked standalone `Cargo.lock`; run `cargo test` inside that directory only when modifying it.
 
 ## Guardrails
 

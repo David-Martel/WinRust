@@ -6,7 +6,7 @@ WinRust keeps reusable procedural skills in [`.agents/skills/`](../../.agents/sk
 
 - **Open discovery path:** Codex CLI, Antigravity/Gemini, and Cursor discover workspace skills directly under `.agents/skills/<name>/SKILL.md` with progressive disclosure (only `name` and `description` load at startup).
 - **Respects repository ignore rules:** [`.gitignore`](../../.gitignore) ignores `**/.claude/*` (except `.claude/settings.json`) and `CLAUDE.md`. Storing skills in `.agents/skills/` keeps repo tracking clean and respects upstream conventions.
-- **Claude Code reuse (opt-in, untracked):** Claude Code reads [`AGENTS.md`](../../AGENTS.md) directly. Developers who also want native `.claude/skills/` discovery can create a local untracked junction without modifying `.gitignore`:
+- **Claude Code reuse (opt-in, untracked):** Claude Code instruction loading of [`AGENTS.md`](../../AGENTS.md) depends on project instructions mode and any existing `CLAUDE.md` (see [Claude Code memory docs](https://code.claude.com/docs/en/memory)). Developers who want native `.claude/skills/` discovery can create a local untracked junction without modifying `.gitignore`:
 
 ```powershell
 New-Item -ItemType Junction -Path .claude\skills -Target (Resolve-Path .agents\skills)
@@ -36,17 +36,17 @@ Keep each layer focused on one job so definitions stay small and reusable across
 
 ### Client Configuration Mapping
 
-Do not commit machine-local endpoints, credentials, or user home paths into WinRust. Configure optional shared MCP servers per client:
+Do not commit machine-local endpoints, credentials, or user home paths into WinRust. Configure optional shared MCP servers per client (see [Claude Code MCP docs](https://code.claude.com/docs/en/mcp) and [Gemini CLI MCP docs](https://geminicli.com/docs/tools/mcp-server/)):
 
-| Capability | Preferred CLI / Repo tool | Optional MCP server | Codex CLI | Antigravity / Gemini | Claude Code |
-|---|---|---|---|---|---|
-| Build, clippy, tests, lockfile check | [`scripts/check.ps1`](../../scripts/check.ps1), [`scripts/build-all.ps1`](../../scripts/build-all.ps1) | none (use CLI) | `enter-fleet.ps1` + shell | shell | shell |
-| Rust LSP navigation & diagnostics | `rust-analyzer` | `serena` (stdio) | `~/.codex/config.toml` | `~/.gemini/config/mcp_config.json` | `~/.claude/mcp.json` |
-| Structural search & panic rules | `ast-grep` / `sg` | `ast-grep` (stdio) | `~/.codex/config.toml` | `~/.gemini/config/mcp_config.json` | `~/.claude/mcp.json` |
-| Multi-agent messaging & claims | `agent-bus.exe` | `agent-bus` (stdio or Streamable HTTP) | `~/.codex/config.toml` | `~/.gemini/config/mcp_config.json` | `~/.claude/mcp.json` |
-| PRs, issues, CI checks | `gh` CLI | `github` (Streamable HTTP) | `~/.codex/config.toml` | `~/.gemini/config/mcp_config.json` | `~/.claude/mcp.json` |
+| Capability | Preferred CLI / Repo tool | Optional MCP server | Codex CLI | Antigravity | Gemini CLI | Claude Code |
+|---|---|---|---|---|---|---|
+| Build, clippy, tests, lockfile check | [`scripts/check.ps1`](../../scripts/check.ps1), [`scripts/build-all.ps1`](../../scripts/build-all.ps1) | none (use CLI) | `enter-fleet.ps1` + shell | shell | shell | shell |
+| Rust LSP navigation & diagnostics | `rust-analyzer` | `serena` (stdio) | `~/.codex/config.toml` | `~/.gemini/config/mcp_config.json` | `~/.gemini/settings.json` | `~/.claude.json` (`claude mcp add`) |
+| Structural search & panic rules | `ast-grep` / `sg` | `ast-grep` (stdio) | `~/.codex/config.toml` | `~/.gemini/config/mcp_config.json` | `~/.gemini/settings.json` | `~/.claude.json` (`claude mcp add`) |
+| Multi-agent messaging & claims | `agent-bus.exe` | `agent-bus` (stdio or Streamable HTTP) | `~/.codex/config.toml` | `~/.gemini/config/mcp_config.json` | `~/.gemini/settings.json` | `~/.claude.json` (`claude mcp add`) |
+| PRs, issues, CI checks | `gh` CLI | `github` (Streamable HTTP) | `~/.codex/config.toml` | `~/.gemini/config/mcp_config.json` | `~/.gemini/settings.json` | `~/.claude.json` (`claude mcp add`) |
 
-Antigravity native plugins use `.agents/plugins/<name>/plugin.json` plus root `mcp_config.json` (Stdio or Streamable HTTP; legacy SSE is unsupported). Codex reads optional UI metadata and invocation policy from each skill's `agents/openai.yaml` sidecar (keeping `allow_implicit_invocation: true` by default).
+Antigravity native plugins use `.agents/plugins/<name>/plugin.json` plus root `mcp_config.json` (Stdio or Streamable HTTP; legacy SSE is unsupported). Gemini CLI configures MCP servers in `settings.json` (user `~/.gemini/settings.json` or project `.gemini/settings.json`). Claude Code stores user-scope MCP configuration in `~/.claude.json`; prefer `claude mcp add` over editing JSON by hand. Codex reads optional UI metadata and invocation policy from each skill's `agents/openai.yaml` sidecar (keeping `allow_implicit_invocation: true` by default).
 
 ## Task-to-Skill Routing
 
@@ -68,8 +68,12 @@ Antigravity native plugins use `.agents/plugins/<name>/plugin.json` plus root `m
 6. **Validate:**
 
 ```powershell
-foreach ($s in Get-ChildItem .agents\skills -Directory) {
-    uv run --with pyyaml python -B "$HOME\.agents\skills\skill-creator\scripts\quick_validate.py" $s.FullName
+# Resolve quick_validate.py from your installed skill-creator directory.
+$validator = '<path-to-skill-creator>/scripts/quick_validate.py'
+foreach ($s in Get-ChildItem .agents/skills -Directory) {
+    uv run --with pyyaml python -B $validator $s.FullName
+    if ($LASTEXITCODE) { throw "Skill validation failed: $($s.Name)" }
 }
 uv run python -X utf8 scripts/check-adr-lines.py --base origin/main
+if ($LASTEXITCODE) { throw 'ADR-0001 line check failed' }
 ```

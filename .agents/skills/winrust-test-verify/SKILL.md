@@ -40,8 +40,8 @@ Name tests after observable behavior (for example, `failed_decode_keeps_only_the
 ## Pre-PR Verification Stack
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\check.ps1
-powershell -ExecutionPolicy Bypass -File scripts\check.ps1 -DependenciesOnly
+pwsh -NoProfile -File scripts/check.ps1
+pwsh -NoProfile -File scripts/check.ps1 -DependenciesOnly
 uv run python -X utf8 scripts/check-adr-lines.py --base origin/main
 uv run python -B -X utf8 scripts/test_check_adr_lines.py
 ```

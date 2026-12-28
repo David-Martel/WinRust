@@ -13,11 +13,9 @@ Use this skill when coordinating concurrent agents over `agent-bus`, managing gi
 
 ## Multi-Agent Coordination (`agent-bus`)
 
-Always clear stale environment overrides before calling the CLI client:
+Verify the configured hub before coordinating (do not unconditionally unset `AGENT_BUS_SERVER_URL` or `AGENT_BUS_AUTH_TOKEN`, as that can disconnect a valid environment):
 
 ```powershell
-Remove-Item Env:AGENT_BUS_SERVER_URL -ErrorAction SilentlyContinue
-$env:AGENT_BUS_AUTH_TOKEN = ""
 agent-bus.exe health --encoding compact
 agent-bus.exe presence --agent <id> --status online --capability mcp --ttl-seconds 1800
 agent-bus.exe claims --encoding compact

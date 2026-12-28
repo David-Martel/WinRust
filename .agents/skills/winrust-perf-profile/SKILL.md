@@ -32,7 +32,7 @@ samply record --save-only --output target/query.json -- <exe> <selector> --exact
 
 ```powershell
 cargo build --manifest-path plugins/rust-search/Cargo.toml --locked --bin rs --timings --target-dir target/probe
-cargo llvm-lines --manifest-path plugins/rust-search/Cargo.toml --bin rs --target-dir target/ir
+cargo llvm-lines --locked --manifest-path plugins/rust-search/Cargo.toml --bin rs --target-dir target/ir
 ```
 
    Treat `llvm-lines` output as code-generation volume, not runtime latency.
@@ -41,7 +41,7 @@ cargo llvm-lines --manifest-path plugins/rust-search/Cargo.toml --bin rs --targe
 
 - **Bound per-worker allocations:** On top-K queries (such as `rust-search` page 1–10 blocks), count every match while retaining only the best `K` candidates per worker chunk with deterministic tie-breaking. Cap hard-link/alias worker fan-out separately.
 - **Event-driven over polling:** Prefer `SetWinEventHook` (scoped to `idProcess` when only Explorer matters), `FindFirstChangeNotificationW`, and `MsgWaitForMultipleObjectsEx` over `thread::sleep` loops or short periodic timers.
-- **Schedule I/O per physical disk:** Use `common::storage` (`DiskNumber` topology): NVMe = 8 workers, SSD = 4, HDD = 1, unknown/USB/VHD = 2. Never promote USB bridges or virtual disks to SSD. Use `IoPriorityHintVeryLow` only for background work the user does not wait on.
+- **Schedule I/O per physical disk:** Use [common/src/storage/parse.rs](../../../common/src/storage/parse.rs) (`MediaKind::recommended_workers`): `Ssd | Nvme` = `cpus.clamp(1, 8)`, `UnknownConservative` = `cpus.clamp(1, 2)`, `Hdd` = `1`. Never promote USB bridges or virtual disks to SSD. Use `IoPriorityHintVeryLow` only for background work the user does not wait on.
 - **Verify exact parity:** Every optimization must match the baseline output counts, ordering, and pagination on edge cases before claiming a win.
 
 ## Required Evidence in a Performance PR

@@ -23,7 +23,7 @@ Primary references: [windows-internals-and-hdd.md](../../../docs/agents/windows-
 
 ## Panic Boundaries
 
-- Workspace crates compile with `panic = "abort"`. Do not rely on `Drop` cleanup after a panic in `topbar`, `rust-explorer`, or `wintools`. Never cloak foreign windows (`SetCloak`) without an external watchdog process to restore them.
+- Workspace crates set `panic = "abort"` in `[profile.release]` (dev and test harnesses unwind). Do not rely on `Drop` cleanup after a panic in shipping builds of `topbar`, `rust-explorer`, or `wintools`. Never cloak foreign windows (`SetCloak`) without an external watchdog process to restore them.
 - `plugins/rust-search` compiles with `panic = "unwind"`. Propagate worker thread panics with `std::panic::resume_unwind(payload)` so the service boundary handles them rather than silently returning partial counts or broken pagination.
 
 ## Windows 10/11 (24H2+) Rules
