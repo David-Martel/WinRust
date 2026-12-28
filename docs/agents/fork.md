@@ -28,6 +28,12 @@ run `git remote set-branches upstream '*'`, fetch both remotes and verify
 `git rev-list HEAD --not --remotes=origin --count` before retrying. Investigate any
 finding against the actual commit. Leave the scanner and signing checks enabled.
 
+Check identity warnings against both histories. `git log --format='%h %G? %s' origin/main..HEAD`
+distinguishes an unsigned original from a signed merge whose key is untrusted locally.
+Compare imported objects with the pinned upstream hashes and check GitHub's verification result
+on the matching repository. Keep the original authors. Never add keys to the trust store simply
+to clear a warning. If identity enforcement rejects an import, stop and review the policy with the owner.
+
 On a Windows fleet machine with Git Guard, PowerShell 7 and CargoTools, review the
 [downstream hook](../../.git-guard/pre-push.local), then run `git config --local winrust.fleetChecks true`.
 Git Guard 0.2.29 replays the push refs after its identity, hygiene and policy checks.
@@ -65,6 +71,10 @@ dependencies and scripts before executing anything. Create a topic branch from c
 commit in the PR. For interdependent changes, merge a reviewed upstream tip on the topic branch and
 inspect the resolutions. Never reset the fork to upstream. Avoid the GitHub sync button for selective updates.
 
+When the full range passes review, preserve the upstream parent with a merge commit on the fork PR.
+Verify `git merge-base --is-ancestor <reviewed-tip> origin/main` afterward. Squashing a whole
+upstream range can make the weekly inventory list the same changes again.
+
 ## Qualify a change
 
 Run the [full build and checks](build-and-test.md) on the exact candidate. Compare the payload to
@@ -73,6 +83,12 @@ target freshness, cache levels and exact output counts. Keep raw traces local. F
 run `cargo llvm-lines --manifest-path plugins/rust-search/Cargo.toml --bin rs --target-dir target/ir`
 with cargo-llvm-lines installed. IR lines indicate code-generation volume, not runtime cost.
 Use [Samply](https://github.com/mstange/samply) with the matching bench PDB for CPU attribution.
+
+Also test the affected package alone. For example, `pwsh -NoProfile -File scripts/check.ps1 -p photoview`
+checks the [declared dialog features](../../plugins/photoview/Cargo.toml) without borrowing features
+from another workspace member. The [decode result test](../../plugins/photoview/src/wndproc.rs)
+checks the identity retained on an error screen. The [menu test](../../plugins/photoview/src/menu.rs)
+checks that a replacement requires a reload. Neither test invokes the shell's recycle operation.
 
 Push to origin and open a PR explicitly against David-Martel/WinRust. Check reviews and CI at its exact head.
 Verify the merged tree against the tested commit before retiring the branch. The fork builds test artifacts.

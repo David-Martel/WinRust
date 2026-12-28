@@ -2,9 +2,11 @@ use crate::*;
 use winrust_common::search::{is_wildcard, rank_text, wildcard_match};
 
 mod folders;
+mod candidates;
 use folders::Folders;
 
 pub(crate) const SHOW: usize = 100;
+const CAND: usize = 10 * SHOW;
 
 pub(crate) fn full_path(idx: &Index, drive: char, mut rec: u32) -> String {
     let mut parts = Vec::new();
@@ -120,18 +122,23 @@ pub(crate) fn query_page(idx: &Index, drive: char, terms: &[String], rules: &[Ex
     let (wild, plain): (Vec<&String>, Vec<&String>) = terms.iter().partition(|t| is_wildcard(t));
     let folders = Folders::new(idx, drive, "", rules);
     // Launchable entries are candidates first so a name-length cut cannot drop them behind data files or folders.
-    let mut hits: Vec<(u8, u8, usize, u32)> = idx.par_filter_map(|rec, n| {
+    let score = |rec, n: &str| {
         if !plain.iter().all(|t| term_matches(n, t)) || !wild.iter().all(|t| wildcard_match(n, t)) || (!rules.is_empty() && !folders.shows(rec)) {
             return None;
         }
         let (launch, rank, stem) = hit_key(n, rank_by);
         Some((launch, rank, stem, rec))
-    });
-    let total = hits.len();
+    };
+    let (mut hits, total) = if offset < CAND {
+        candidates::first_block(idx, score)
+    } else {
+        let all = idx.par_filter_map(score);
+        let total = all.len();
+        (all, total)
+    };
     if offset >= total { return (Vec::new(), total); }
     // Preserve the original first 1,000 candidates and their ordering. Deep pages need only
     // one more partition, never the full paths of all earlier matches.
-    const CAND: usize = 10 * SHOW;
     let start = offset / CAND * CAND;
     if start != 0 { hits.select_nth_unstable(start); }
     let block = &mut hits[start..];

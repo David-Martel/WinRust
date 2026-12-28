@@ -202,14 +202,14 @@ mod heading_tests {
             init_scale();
             let inst = GetModuleHandleW(ptr::null());
             let cls = w("RustExplorerReloadTest");
-            let mut wc: WNDCLASSW = std::mem::zeroed();
-            wc.lpfnWndProc = Some(count);
-            wc.hInstance = inst;
-            wc.lpszClassName = cls.as_ptr();
+            let wc = WNDCLASSW { lpfnWndProc: Some(count), hInstance: inst, lpszClassName: cls.as_ptr(), ..std::mem::zeroed() };
             RegisterClassW(&wc);
             let h = CreateWindowExW(0, cls.as_ptr(), ptr::null(), WS_POPUP, 0, 0, 900, 600, ptr::null_mut(), ptr::null_mut(), inst, ptr::null());
-            let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON, 0, 0, 800, 500, h, ptr::null_mut(), inst, ptr::null());
+            let list = CreateWindowExW(0, w("SysListView32").as_ptr(), ptr::null(), WS_CHILD | WS_VISIBLE | LVS_ICON | LVS_SHAREIMAGELISTS, 0, 0, 800, 500, h, ptr::null_mut(), inst, ptr::null());
+            // Our fixture destroys gl after the window. Never transfer ownership to the control.
+            assert_ne!(GetWindowLongW(list, GWL_STYLE) as u32 & LVS_SHAREIMAGELISTS, 0);
             let gl = ImageList_Create(thumb(), thumb(), ILC_COLOR32, 4, 4);
+            assert_ne!(gl, 0);
             SendMessageW(list, LVM_SETIMAGELIST, LVSIL_NORMAL as usize, gl as isize);
             ST.with_borrow_mut(|st| st.groups = vec!["Today".into(), "Yesterday".into()]);
             ST.with_borrow_mut(|st| st.rows = (0..400).map(|i| crate::Row { display_date: None, name: format!("f{i}"), dir: false, size: 0, time: 0, icon: -1, thumb: -2, hdr: false, grp: i / 200 }).collect());
@@ -269,8 +269,8 @@ mod heading_tests {
             assert!((1..400).all(|i| top(i - 1) < top(i)));
             fill_icon_groups(list, false);
             assert_eq!(origin(), 0);
-            DestroyWindow(h);
-            ImageList_Destroy(gl);
+            assert_ne!(DestroyWindow(h), 0);
+            assert_ne!(ImageList_Destroy(gl), 0);
             ST.with_borrow_mut(|st| { st.rows.clear(); st.groups.clear(); });
         }
     }
