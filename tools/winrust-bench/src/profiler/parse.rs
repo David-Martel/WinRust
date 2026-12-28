@@ -1,0 +1,115 @@
+//! Parsers for `cargo llvm-lines`, `cargo bloat --message-format json`, and `cargo llvm-cov --json`.
+use super::ProfileHotspot;
+use serde_json::Value;
+
+/// Parses `(total_lines, total_copies, top_hotspots)` from `cargo llvm-lines` stdout.
+/// Safely skips any wrapper header lines emitted before the table.
+pub fn parse_llvm_lines(stdout: &str, top_n: usize) -> (Option<u64>, Option<u64>, Vec<ProfileHotspot>) {
+    let mut total_lines = None;
+    let mut total_copies = None;
+    let mut hotspots = Vec::new();
+    for line in stdout.lines() {
+        let t = line.trim();
+        let cols: Vec<&str> = t.split_whitespace().collect();
+        if cols.len() >= 3 && cols[2] == "(TOTAL)" {
+            total_lines = cols[0].parse::<u64>().ok();
+            total_copies = cols[1].parse::<u64>().ok();
+            continue;
+        }
+        // Data row: <lines> (<pct>%, <cum>%) <copies> (<pct>%, <cum>%) <fn_name>
+        if cols.len() >= 7 && cols[1].starts_with('(') && cols[4].starts_with('(') {
+            if let (Ok(lines), Ok(copies)) = (cols[0].parse::<u64>(), cols[3].parse::<u64>()) {
+                if hotspots.len() < top_n {
+                    let name = cols[6..].join(" ");
+                    hotspots.push(ProfileHotspot { name, value: lines, secondary: Some(copies), unit: "ir_lines" });
+                }
+            }
+        }
+    }
+    (total_lines, total_copies, hotspots)
+}
+
+/// Parses `(file_bytes, text_bytes, top_hotspots)` from `cargo bloat --message-format json` stdout.
+pub fn parse_bloat_json(stdout: &str, top_n: usize) -> (Option<u64>, Option<u64>, Vec<ProfileHotspot>) {
+    for line in stdout.lines() {
+        let t = line.trim();
+        if !t.starts_with('{') { continue; }
+        let Ok(v) = serde_json::from_str::<Value>(t) else { continue };
+        let Some(file_bytes) = v.get("file-size").and_then(Value::as_u64) else { continue };
+        let text_bytes = v.get("text-section-size").and_then(Value::as_u64);
+        let mut hotspots = Vec::new();
+        if let Some(arr) = v.get("functions").and_then(Value::as_array) {
+            for f in arr.iter().take(top_n) {
+                let Some(name) = f.get("name").and_then(Value::as_str) else { continue };
+                let Some(size) = f.get("size").and_then(Value::as_u64) else { continue };
+                hotspots.push(ProfileHotspot { name: name.to_owned(), value: size, secondary: None, unit: "bytes" });
+            }
+        }
+        return (Some(file_bytes), text_bytes, hotspots);
+    }
+    (None, None, Vec::new())
+}
+
+/// Parses `(lines_pct, regions_pct, functions_pct)` from `cargo llvm-cov --json --summary-only`.
+/// Guards against reversed brace positions and rejects non-finite or out-of-range percentages.
+pub fn parse_llvm_cov_summary(stdout: &str) -> (Option<f64>, Option<f64>, Option<f64>) {
+    let (Some(s), Some(e)) = (stdout.find('{'), stdout.rfind('}')) else { return (None, None, None) };
+    if s > e { return (None, None, None); }
+    let Some(slice) = stdout.get(s..=e) else { return (None, None, None) };
+    let Ok(v) = serde_json::from_str::<Value>(slice) else { return (None, None, None) };
+    let pct = |key: &str| {
+        v.pointer(&format!("/data/0/totals/{key}/percent"))
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite() && (0.0..=100.0).contains(n))
+    };
+    (pct("lines"), pct("regions"), pct("functions"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Protects llvm-lines parsing against wrapper banner noise and malformed column shifts.
+    // Detects losing TOTAL counts or misreading copies/name columns.
+    // Needs: none. Breadcrumb: tools/winrust-bench/src/profiler/parse.rs.
+    #[test]
+    fn parses_real_llvm_lines_table_output() {
+        let sample = "\
+  === Environment ===
+  Lines                 Copies              Function name
+  -----                 ------              -------------
+  104806                2731                (TOTAL)
+    1609 (1.5%,  1.5%)     1 (0.0%,  0.0%)  winrust_bench::catalog::parse::parse_catalog
+    1233 (1.2%,  2.7%)     3 (0.1%,  0.1%)  winrust_bench::execute
+";
+        let (lines, copies, hot) = parse_llvm_lines(sample, 5);
+        assert_eq!(lines, Some(104806));
+        assert_eq!(copies, Some(2731));
+        assert_eq!(hot.len(), 2);
+        assert_eq!(hot[0].value, 1609);
+        assert_eq!(hot[0].secondary, Some(1));
+        assert_eq!(hot[0].name, "winrust_bench::catalog::parse::parse_catalog");
+    }
+
+    // Protects cargo-bloat JSON and cargo-llvm-cov JSON summary parsing against panics and bad %.
+    // Detects reversed `} noise {` slice panics, malformed JSON, or out-of-range percentages.
+    // Needs: none. Breadcrumb: tools/winrust-bench/src/profiler/parse.rs.
+    #[test]
+    fn parses_bloat_json_and_llvm_cov_summary_safely() {
+        let bloat = "=== Build ===\n{\"file-size\":1821184,\"text-section-size\":1326080,\"functions\":[{\"crate\":\"winrust_bench\",\"name\":\"parse_catalog\",\"size\":18132}]}\n";
+        let (fb, tb, hot) = parse_bloat_json(bloat, 5);
+        assert_eq!(fb, Some(1821184));
+        assert_eq!(tb, Some(1326080));
+        assert_eq!(hot.len(), 1);
+        assert_eq!(hot[0].value, 18132);
+
+        let cov = "prefix\n{\"data\":[{\"totals\":{\"lines\":{\"percent\":72.5},\"regions\":{\"percent\":68.0},\"functions\":{\"percent\":80.25}}}]}";
+        assert_eq!(parse_llvm_cov_summary(cov), (Some(72.5), Some(68.0), Some(80.25)));
+        // Reversed braces must not panic.
+        assert_eq!(parse_llvm_cov_summary("} noise {"), (None, None, None));
+        assert_eq!(parse_llvm_cov_summary("not json"), (None, None, None));
+        // Out-of-range percentages must be rejected.
+        let bad_pct = "{\"data\":[{\"totals\":{\"lines\":{\"percent\":150.0},\"regions\":{\"percent\":-5.0},\"functions\":{\"percent\":99.5}}}]}";
+        assert_eq!(parse_llvm_cov_summary(bad_pct), (None, None, Some(99.5)));
+    }
+}

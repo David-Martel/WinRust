@@ -40,7 +40,7 @@ Do not commit machine-local endpoints, credentials, or user home paths into WinR
 
 | Capability | Preferred CLI / Repo tool | Optional MCP server | Codex CLI | Antigravity | Gemini CLI | Claude Code |
 |---|---|---|---|---|---|---|
-| Build, clippy, tests, lockfile check | [`scripts/check.ps1`](../../scripts/check.ps1), [`scripts/build-all.ps1`](../../scripts/build-all.ps1) | none (use CLI) | `enter-fleet.ps1` + shell | shell | shell | shell |
+| Build, clippy, tests, lockfile check | [`scripts/check.ps1`](../../scripts/check.ps1), [`scripts/build-all.ps1`](../../scripts/build-all.ps1), [`tools/winrust-bench`](../../tools/winrust-bench/Cargo.toml) | none (use CLI) | `enter-fleet.ps1` + shell | shell | shell | shell |
 | Rust LSP navigation & diagnostics | `rust-analyzer` | `serena` (stdio) | `~/.codex/config.toml` | `~/.gemini/config/mcp_config.json` | `~/.gemini/settings.json` | `~/.claude.json` (`claude mcp add`) |
 | Structural search & panic rules | `ast-grep` / `sg` | `ast-grep` (stdio) | `~/.codex/config.toml` | `~/.gemini/config/mcp_config.json` | `~/.gemini/settings.json` | `~/.claude.json` (`claude mcp add`) |
 | Multi-agent messaging & claims | `agent-bus.exe` | `agent-bus` (stdio or Streamable HTTP) | `~/.codex/config.toml` | `~/.gemini/config/mcp_config.json` | `~/.gemini/settings.json` | `~/.claude.json` (`claude mcp add`) |
@@ -54,8 +54,8 @@ Antigravity native plugins use `.agents/plugins/<name>/plugin.json` plus root `m
 |---|---|---|
 | Build, package, fleet cache, lockfiles | `winrust-build-fleet` | [`scripts/check.ps1`](../../scripts/check.ps1) |
 | Win32, COM, `unsafe`, 24H2+, elevated code | `winrust-win32-safety` | [`windows-internals-and-hdd.md`](windows-internals-and-hdd.md) |
-| Benchmarks, Samply, memory, HDD/SSD/NVMe I/O | `winrust-perf-profile` | [`build-and-test.md`](build-and-test.md) |
-| Adding tests, visual checks, pre-PR verification | `winrust-test-verify` | [`qa.md`](qa.md) |
+| Benchmarks, Samply, memory, HDD/SSD/NVMe I/O | `winrust-perf-profile` | [`test-bench-architecture.md`](test-bench-architecture.md), [`build-and-test.md`](build-and-test.md) |
+| Adding tests, visual checks, pre-PR verification | `winrust-test-verify` | [`test-bench-architecture.md`](test-bench-architecture.md), [`qa.md`](qa.md) |
 | `agent-bus` coordination, worktrees, upstream sync | `winrust-fork-coord` | [`fork.md`](fork.md) |
 
 ## Authoring and Validation Checklist

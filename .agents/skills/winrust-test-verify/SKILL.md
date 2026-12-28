@@ -42,8 +42,11 @@ Name tests after observable behavior (for example, `failed_decode_keeps_only_the
 ```powershell
 pwsh -NoProfile -File scripts/check.ps1
 pwsh -NoProfile -File scripts/check.ps1 -DependenciesOnly
+cargo run --locked -p winrust-bench -- run --tier fast --template pr-summary
 uv run python -X utf8 scripts/check-adr-lines.py --base origin/main
 uv run python -B -X utf8 scripts/test_check_adr_lines.py
 ```
+
+See [test-bench-architecture.md](../../../docs/agents/test-bench-architecture.md) for lane gates, `--template compact-llm|pr-summary`, `--update-baseline`, and `compare`.
 
 Keep Git Guard's ast-grep blocking trio clean on touched `.rs` files: `avoid-static-mut`, `no-glob-reexport`, and `unsafe-with-panic`. In your final handoff, cite exact commands run, pass/fail/ignored counts, and any untested surfaces (live VM, multi-monitor, ARM64).

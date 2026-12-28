@@ -387,6 +387,67 @@
       "expect": { "exact_tests_passed": 1, "output_contains": ["ready_ms,listed_ms"] }
     },
     {
+      "id": "diff-search-paging",
+      "target_id": "rust-search",
+      "lane": "differential",
+      "tier": "fast",
+      "description": "Prebuild rs test exe and run offline search pagination and exclusion parity tests.",
+      "prebuild": {
+        "manifest_path": "plugins/rust-search/Cargo.toml",
+        "profile": "bench",
+        "target_kind": "bin",
+        "target_name": "rs"
+      },
+      "args": ["pages", "--nocapture"],
+      "cwd": ".",
+      "timeout_secs": 180,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "expect": { "min_tests_passed": 2 }
+    },
+    {
+      "id": "unit-rtaskmgr",
+      "target_id": "rtaskmgr-win32",
+      "lane": "unit",
+      "tier": "fast",
+      "description": "Run locked rtaskmgr-win32 unit tests (CPU/GPU/store/restart logic).",
+      "program": "cargo",
+      "args": ["test", "--locked", "-p", "rtaskmgr-win32"],
+      "cwd": ".",
+      "timeout_secs": 240,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "expect": { "min_tests_passed": 1 }
+    },
+    {
+      "id": "unit-wintools",
+      "target_id": "wintools",
+      "lane": "unit",
+      "tier": "fast",
+      "description": "Run locked wintools unit tests (notepad/calc/regedit pure logic).",
+      "program": "cargo",
+      "args": ["test", "--locked", "-p", "wintools"],
+      "cwd": ".",
+      "timeout_secs": 240,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "expect": { "min_tests_passed": 1 }
+    },
+    {
+      "id": "unit-topbar",
+      "target_id": "topbar",
+      "lane": "unit",
+      "tier": "fast",
+      "description": "Run locked topbar unit tests (pin matching, layout fit, rules).",
+      "program": "cargo",
+      "args": ["test", "--locked", "-p", "topbar"],
+      "cwd": ".",
+      "timeout_secs": 240,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "expect": { "min_tests_passed": 1 }
+    },
+    {
       "id": "vm-install-rollback",
       "target_id": "plugin-launcher",
       "lane": "e2e-vm",

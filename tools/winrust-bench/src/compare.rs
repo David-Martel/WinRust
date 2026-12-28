@@ -12,6 +12,10 @@ pub struct CompareRow {
     pub baseline_ws_kib: Option<u64>,
     pub candidate_ws_kib: Option<u64>,
     pub ram_delta_pct: Option<f64>,
+    pub baseline_cycles: Option<u64>,
+    pub candidate_cycles: Option<u64>,
+    pub cycles_delta_pct: Option<f64>,
+    pub binary_delta_pct: Option<f64>,
     pub notes: Vec<String>,
 }
 
@@ -53,6 +57,10 @@ fn row_empty(id: &str, status: &'static str, b_p50: Option<f64>, c_p50: Option<f
         baseline_ws_kib: b_ws,
         candidate_ws_kib: c_ws,
         ram_delta_pct: None,
+        baseline_cycles: None,
+        candidate_cycles: None,
+        cycles_delta_pct: None,
+        binary_delta_pct: None,
         notes: vec![note],
     }
 }
@@ -112,8 +120,13 @@ pub fn compare_reports(base_raw: &str, cand_raw: &str, max_latency_pct: f64, max
         if let (Some(bh), Some(ch)) = (b.get("handles").and_then(Value::as_u64), c.get("handles").and_then(Value::as_u64)) {
             if bh > 0 && ch > bh + 10 { regressed = true; notes.push(format!("handles {bh} -> {ch}")); }
         }
+        let b_cyc = b.get("cpu_cycles").and_then(Value::as_u64);
+        let c_cyc = c.get("cpu_cycles").and_then(Value::as_u64);
+        let cyc_d = b_cyc.zip(c_cyc).and_then(|(bv, cv)| delta_pct(bv as f64, cv as f64));
+        let mut bin_d = None;
         if let (Some(bb), Some(cb)) = (b.get("binary_bytes").and_then(Value::as_u64), c.get("binary_bytes").and_then(Value::as_u64)) {
-            if let Some(d) = delta_pct(bb as f64, cb as f64) {
+            bin_d = delta_pct(bb as f64, cb as f64);
+            if let Some(d) = bin_d {
                 if d > 15.0 { notes.push(format!("binary size +{d:.1}%")); }
             }
         }
@@ -126,6 +139,10 @@ pub fn compare_reports(base_raw: &str, cand_raw: &str, max_latency_pct: f64, max
             baseline_ws_kib: b_ws,
             candidate_ws_kib: c_ws,
             ram_delta_pct: ram_d,
+            baseline_cycles: b_cyc,
+            candidate_cycles: c_cyc,
+            cycles_delta_pct: cyc_d,
+            binary_delta_pct: bin_d,
             notes,
         });
     }

@@ -255,3 +255,88 @@ fn probe_spawn_sleeper_helper_exits_promptly_under_runner() {
     let v: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(v["results"][0]["status"], "PASS");
 }
+
+// Protects Phase 2 CLI controls, templates, atomic pass-only baseline writes, path redaction,
+// and backward compatibility between Phase 1 and Phase 2 JSON reports.
+// Detects overwriting baselines on SKIP/FAIL, leaking repo paths, or rejecting Phase 1 reports.
+// Needs: temp dir. Breadcrumb: tools/winrust-bench/src/main.rs.
+#[test]
+fn phase2_controls_templates_baseline_guard_redaction_and_compat() {
+    let tmp = TempDir::new("phase2");
+    let baseline = tmp.0.join("baseline.json");
+    let out_json = tmp.0.join("cand.json");
+
+    // Negative control: --update-baseline must refuse on non-PASS (SKIP) even when --out aliases it.
+    let sentinel = r#"{"sentinel":true}"#;
+    let alias_base = tmp.0.join("sentinel.json");
+    fs::write(&alias_base, sentinel).unwrap();
+    let alias_dot = tmp.0.join(".").join("sentinel.json");
+    let (skip_code, _, _) = run_cli(&[
+        "run", "--case", "vm-install-rollback",
+        "--out", &alias_dot.to_string_lossy(),
+        "--update-baseline", &alias_base.to_string_lossy(),
+    ]);
+    assert_eq!(skip_code, 1);
+    assert_eq!(fs::read_to_string(&alias_base).unwrap(), sentinel, "--out alias overwrote sentinel baseline");
+    assert!(!baseline.exists(), "baseline must not be written when case is SKIP");
+
+    // Positive control: --update-baseline writes atomically when all selected cases PASS, with controls & compact-llm template.
+    let (ok_code, llm_out, stderr) = run_cli(&[
+        "run", "--case", "self-probe", "--iterations", "2", "--warmup", "0",
+        "--cooldown-ms", "15", "--affinity", "0x0F", "--priority", "above-normal",
+        "--timeout-scale", "1.5", "--prebuild-timeout-secs", "60", "--fail-fast",
+        "--runner", "cargo-test", "--template", "compact-llm", "--redact-paths",
+        "--update-baseline", &baseline.to_string_lossy(),
+        "--out", &out_json.to_string_lossy(),
+    ]);
+    assert_eq!(ok_code, 0, "stderr: {stderr}");
+    assert!(baseline.is_file());
+    assert!(llm_out.contains("PROVENANCE:"));
+    assert!(llm_out.contains("VERDICT: pass=1 fail=0 skip=0"));
+    assert!(llm_out.contains("SCOPE_LIMITS:"));
+
+    // Verify pr-summary (atomically overwriting aliased --out/--update-baseline on PASS) and detailed-md render cleanly.
+    let baseline_dot = tmp.0.join(".").join("baseline.json");
+    let (pr_code, pr_out, pr_err) = run_cli(&[
+        "run", "--case", "self-probe", "--iterations", "1", "--template", "pr-summary",
+        "--out", &baseline_dot.to_string_lossy(),
+        "--update-baseline", &baseline.to_string_lossy(),
+    ]);
+    assert_eq!(pr_code, 0, "stderr: {pr_err}");
+    assert!(pr_out.contains("<details>"));
+    assert!(baseline.is_file());
+    let (det_code, det_out, _) = run_cli(&["run", "--case", "self-probe", "--iterations", "1", "--template", "detailed-md"]);
+    assert_eq!(det_code, 0);
+    assert!(det_out.contains("cycles="));
+
+    // Verify Phase 2 JSON contains reproducibility block, dispersion stats, and cpu_cycles.
+    let cand_raw = fs::read_to_string(&out_json).unwrap();
+    let cand_v: Value = serde_json::from_str(&cand_raw).unwrap();
+    assert!(cand_v["metadata"]["reproducibility"]["catalog_sha256"].as_str().is_some_and(|s| s.len() == 64));
+    assert_eq!(cand_v["metadata"]["reproducibility"]["requested_affinity_mask"], "0xf");
+    assert_eq!(cand_v["results"][0]["effective_jobs"], 1);
+    assert!(cand_v["results"][0]["wall_ms"]["iqr"].as_f64().is_some());
+    assert!(cand_v["results"][0]["cpu_cycles"].as_u64().is_some_and(|c| c > 0));
+
+    // Backward compatibility: Phase 1 baseline (no cpu_cycles/reproducibility) compares cleanly vs Phase 2 candidate.
+    let p1 = tmp.0.join("phase1.json");
+    fs::write(&p1, r#"{"schema":"winrust.harness.v1","results":[{"id":"self-probe","status":"PASS","wall_ms":{"p50":150.0},"peak_working_set_kib":12000}]}"#).unwrap();
+    let (cmp_code, cmp_out, cmp_err) = run_cli(&["compare", &p1.to_string_lossy(), &out_json.to_string_lossy(), "--format", "json"]);
+    assert_eq!(cmp_code, 0, "stderr: {cmp_err}");
+    let cmp_v: Value = serde_json::from_str(&cmp_out).unwrap();
+    assert_eq!(cmp_v["results"][0]["status"], "PASS");
+
+    // Invalid Phase 2 flag values fail with exit code 2.
+    for bad in [
+        &["run", "--case", "self-probe", "--affinity", "0"][..],
+        &["run", "--case", "self-probe", "--priority", "bogus"][..],
+        &["run", "--case", "self-probe", "--profile", "bogus"][..],
+        &["run", "--case", "self-probe", "--template", "bogus"][..],
+        &["run", "--case", "self-probe", "--runner", "bogus"][..],
+        &["run", "--case", "self-probe", "--timeout-scale", "0"][..],
+    ] {
+        let (c, out, _) = run_cli(bad);
+        assert_eq!(c, 2, "expected exit 2 for {bad:?}");
+        assert!(out.is_empty());
+    }
+}
