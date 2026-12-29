@@ -170,8 +170,14 @@ fn filter_items(items: &mut Vec<Item>, drive: char) {
     });
 }
 
+fn should_collect_non_safe(apply: bool, safe_only: bool) -> bool { !(apply && safe_only) }
+
 pub fn clean(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char, apply: bool, ask: bool, all: bool, safe_only: bool) {
     let mut items = rules();
+    let collect_all = should_collect_non_safe(apply, safe_only);
+    if !collect_all {
+        items.retain(|i| i.risk == Risk::Safe);
+    } else {
     // Portable programs ship node_modules next to package.json too and cannot be told from a project: never picked by default.
     let (node, target): (Vec<_>, Vec<_>) = projects(recs, tot, drive).into_iter().partition(|(p, _)| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("node_modules")));
     for (risk, list, label, note) in [
@@ -186,6 +192,7 @@ pub fn clean(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char, app
     items.extend(dl);
     items.extend(big_old(recs, tot, drive, &skip));
     items.extend(system_items(drive));
+    }
     filter_items(&mut items, drive);
     items.sort_by_key(|i| (i.risk as u8, Reverse(i.bytes)));
 
@@ -329,6 +336,14 @@ mod tests {
         save(&m, &[(5, r"C:\a".into(), r"C:\.rs-du-quarantine\5\1_a".into())]);
         assert_eq!(parse(&fs::read_to_string(&m).unwrap(), 'c'), vec![(5, PathBuf::from(r"C:\a"), PathBuf::from(r"C:\.rs-du-quarantine\5\1_a"))]);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn safe_apply_fast_path_skips_non_safe_collectors() {
+        assert!(!should_collect_non_safe(true, true));
+        assert!(should_collect_non_safe(false, true));
+        assert!(should_collect_non_safe(true, false));
+        assert!(should_collect_non_safe(false, false));
     }
 
     #[test]
