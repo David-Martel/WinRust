@@ -1,4 +1,5 @@
 target/
+/worktrees/
 /share
 /ripgrep
 /payload/*.exe
