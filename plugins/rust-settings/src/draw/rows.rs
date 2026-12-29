@@ -269,7 +269,8 @@ pub(super) unsafe fn paint_rows(mem: HDC, a: &App, t: Theme, view: RECT, scroll:
                     if icon.is_some() {
                         // an app's icon on the left, like the Apps and Windows' own volume lists
                         let sz = p(24);
-                        DrawIconEx(mem, lab.left, (r.top + r.bottom - sz) / 2, program_icon(icon, sz), sz, sz, 0, null_mut(), DI_NORMAL);
+                        let ic = program_icon(icon, sz);
+                        DrawIconEx(mem, lab.left, (r.top + r.bottom - sz) / 2, ic.handle(), sz, sz, 0, null_mut(), DI_NORMAL);
                         lab.left += sz + p(12);
                     }
                     ink.body(14.5, label, lab, t.fg, DT_LEFT);

@@ -1,7 +1,7 @@
 //! Cached GDI drawing resources: offscreen backbuffer, program icons, and scaled wallpaper.
 
 use super::*;
-use std::{collections::BTreeMap, sync::{LazyLock, Mutex, mpsc}};
+use std::{collections::{BTreeMap, VecDeque}, sync::{Arc, LazyLock, Mutex, mpsc}};
 
 thread_local! {
     /// The window's picture, kept between paints: (bitmap, width, height).
@@ -11,29 +11,78 @@ thread_local! {
 /// Program icons of the Apps page by (file, index, size), kept for the process. None: asked for, not here yet; 0: the file has
 /// no such icon.
 type IconKey = (String, i32, i32);
-static PROGRAM_ICONS: Mutex<BTreeMap<IconKey, Option<isize>>> = Mutex::new(BTreeMap::new());
 
-const ICON_CAP: usize = 512;
-
-fn free_icon(ic: Option<isize>) {
-    if let Some(h) = ic.filter(|&v| v != 0) {
-        unsafe { DestroyIcon(h as HICON) };
-    }
-}
-
-fn insert_icon_bounded(map: &mut BTreeMap<IconKey, Option<isize>>, key: IconKey, val: Option<isize>, cap: usize, mut free: impl FnMut(Option<isize>)) {
-    if let Some(old) = map.insert(key, val) {
-        free(old);
-        return;
-    }
-    if map.len() > cap {
-        if let Some(evict) = map.keys().next().cloned() {
-            if let Some(old) = map.remove(&evict) {
-                free(old);
-            }
+pub(super) struct OwnedIcon(isize);
+unsafe impl Send for OwnedIcon {}
+unsafe impl Sync for OwnedIcon {}
+impl Drop for OwnedIcon {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe { DestroyIcon(self.0 as HICON) };
         }
     }
 }
+
+pub(super) struct IconRef {
+    h: HICON,
+    _keep: Option<Arc<OwnedIcon>>,
+}
+
+impl IconRef {
+    pub(super) fn handle(&self) -> HICON {
+        self.h
+    }
+}
+
+#[derive(Clone)]
+enum IconState<V> {
+    Pending,
+    Empty,
+    Loaded(V),
+}
+
+struct IconCache<V> {
+    entries: BTreeMap<IconKey, IconState<V>>,
+    completed_order: VecDeque<IconKey>,
+    cap: usize,
+}
+
+impl<V: Clone> IconCache<V> {
+    const fn new(cap: usize) -> Self {
+        Self { entries: BTreeMap::new(), completed_order: VecDeque::new(), cap }
+    }
+
+    fn get(&self, key: &IconKey) -> Option<IconState<V>> {
+        self.entries.get(key).cloned()
+    }
+
+    fn mark_pending(&mut self, key: IconKey) {
+        self.entries.entry(key).or_insert(IconState::Pending);
+    }
+
+    fn insert_completed(&mut self, key: IconKey, val: Option<V>) {
+        let state = val.map_or(IconState::Empty, IconState::Loaded);
+        self.entries.insert(key.clone(), state);
+        self.completed_order.retain(|k| k != &key);
+        self.completed_order.push_back(key);
+        while self.completed_order.len() > self.cap {
+            if let Some(evict) = self.completed_order.pop_front() {
+                if !matches!(self.entries.get(&evict), Some(IconState::Pending)) {
+                    self.entries.remove(&evict);
+                }
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.completed_order.clear();
+    }
+}
+
+static PROGRAM_ICONS: Mutex<IconCache<Arc<OwnedIcon>>> = Mutex::new(IconCache::new(ICON_CAP));
+
+const ICON_CAP: usize = 512;
 
 /// Loads icons in a thread of its own: the first look into a program's file waits for the virus scanner, half a second and
 /// more for a big one (#2183).
@@ -43,10 +92,10 @@ static WANTED: LazyLock<mpsc::Sender<IconKey>> = LazyLock::new(|| {
         for key in wanted {
             let mut ic: HICON = null_mut();
             let ok = unsafe { windows_sys::Win32::UI::Shell::SHDefExtractIconW(wide(&key.0).as_ptr(), key.1, 0, &mut ic, null_mut(), key.2 as u32 & 0xFFFF) } == 0;
-            let val = Some(if ok { ic as isize } else { 0 });
-            let mut map = PROGRAM_ICONS.lock().unwrap_or_else(|e| e.into_inner());
-            insert_icon_bounded(&mut map, key, val, ICON_CAP, free_icon);
-            drop(map);
+            let val = (ok && !ic.is_null()).then(|| Arc::new(OwnedIcon(ic as isize)));
+            let mut cache = PROGRAM_ICONS.lock().unwrap_or_else(|e| e.into_inner());
+            cache.insert_completed(key, val);
+            drop(cache);
             unsafe { InvalidateRect(MAIN.load(std::sync::atomic::Ordering::Relaxed) as HWND, null(), 0) };
         }
     });
@@ -54,24 +103,26 @@ static WANTED: LazyLock<mpsc::Sender<IconKey>> = LazyLock::new(|| {
 });
 
 /// The icon of an installed program at `px` pixels; the generic program icon until it is loaded, or when it has none.
-pub(super) unsafe fn program_icon(src: &Option<(String, i32)>, px: i32) -> HICON {
-    let ic = src.as_ref().map_or(0, |(file, index)| {
+/// The returned `IconRef` keeps any cached `HICON` alive until dropped.
+pub(super) unsafe fn program_icon(src: &Option<(String, i32)>, px: i32) -> IconRef {
+    let kept = src.as_ref().and_then(|(file, index)| {
         let key = (file.clone(), *index, px);
-        let known = {
-            let mut map = PROGRAM_ICONS.lock().unwrap_or_else(|e| e.into_inner());
-            match map.get(&key).copied() {
-                Some(v) => v,
-                None => {
-                    insert_icon_bounded(&mut map, key.clone(), None, ICON_CAP, free_icon);
-                    drop(map);
-                    let _ = WANTED.send(key);
-                    None
-                }
+        let mut cache = PROGRAM_ICONS.lock().unwrap_or_else(|e| e.into_inner());
+        match cache.get(&key) {
+            Some(IconState::Loaded(arc)) => Some(arc),
+            Some(IconState::Pending | IconState::Empty) => None,
+            None => {
+                cache.mark_pending(key.clone());
+                drop(cache);
+                let _ = WANTED.send(key);
+                None
             }
-        };
-        known.unwrap_or(0)
+        }
     });
-    if ic == 0 { unsafe { LoadIconW(null_mut(), IDI_APPLICATION) } } else { ic as HICON }
+    match kept {
+        Some(arc) => IconRef { h: arc.0 as HICON, _keep: Some(arc) },
+        None => IconRef { h: unsafe { LoadIconW(null_mut(), IDI_APPLICATION) }, _keep: None },
+    }
 }
 
 const THUMB_CAP: usize = 32;
@@ -185,10 +236,7 @@ pub(crate) fn clear_caches() {
         free_bitmap(bmp);
     }
     THUMBS.with_borrow_mut(|c| c.clear(free_bitmap));
-    let mut icons = PROGRAM_ICONS.lock().unwrap_or_else(|e| e.into_inner());
-    for (_, ic) in std::mem::take(&mut *icons) {
-        free_icon(ic);
-    }
+    PROGRAM_ICONS.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 /// The picture scaled to `w`x`h`; the desktop colour where there is none (or GDI+ cannot read it).
@@ -405,14 +453,36 @@ mod tests {
     }
 
     #[test]
-    fn program_icons_bound_evicts_and_frees_handles() {
-        let mut map = BTreeMap::new();
-        let mut freed = Vec::new();
-        insert_icon_bounded(&mut map, ("a.exe".into(), 0, 16), Some(11), 2, |v| freed.push(v));
-        insert_icon_bounded(&mut map, ("b.exe".into(), 0, 16), Some(22), 2, |v| freed.push(v));
-        assert!(freed.is_empty() && map.len() == 2);
-        insert_icon_bounded(&mut map, ("c.exe".into(), 0, 16), Some(33), 2, |v| freed.push(v));
-        assert_eq!(map.len(), 2);
-        assert_eq!(freed, vec![Some(11)]);
+    fn program_icons_fifo_evicts_completed_protects_pending_and_keeps_in_flight_alive() {
+        let mut cache = IconCache::<Arc<u32>>::new(2);
+        let a = Arc::new(11);
+        let b = Arc::new(22);
+        let smallest = Arc::new(33);
+        let k_mid = ("m.exe".into(), 0, 16);
+        let k_hi = ("z.exe".into(), 0, 16);
+        let k_small = ("a.exe".into(), 0, 16);
+        let k_pend = ("0.exe".into(), 0, 16);
+
+        cache.mark_pending(k_pend.clone());
+        cache.insert_completed(k_mid.clone(), Some(Arc::clone(&a)));
+        cache.insert_completed(k_hi.clone(), Some(Arc::clone(&b)));
+        // Hold an in-flight ref like DrawIconEx does across eviction and clear.
+        let in_flight = match cache.get(&k_mid) {
+            Some(IconState::Loaded(v)) => v,
+            _ => panic!("expected k_mid loaded"),
+        };
+        assert_eq!(Arc::strong_count(&a), 3);
+
+        // Inserting a lexicographically smaller key must evict oldest completed (k_mid), not k_small or pending.
+        cache.insert_completed(k_small.clone(), Some(Arc::clone(&smallest)));
+        assert!(matches!(cache.get(&k_pend), Some(IconState::Pending)));
+        assert!(matches!(cache.get(&k_small), Some(IconState::Loaded(_))));
+        assert!(cache.get(&k_mid).is_none());
+        assert_eq!(Arc::strong_count(&a), 2);
+        drop(in_flight);
+        assert_eq!(Arc::strong_count(&a), 1);
+
+        cache.clear();
+        assert!(cache.entries.is_empty() && cache.completed_order.is_empty());
     }
 }
