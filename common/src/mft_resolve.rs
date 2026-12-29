@@ -43,6 +43,18 @@ pub fn strip_verbatim_prefix(raw: &str) -> String {
     }
 }
 
+/// True when `resolved_path`'s final component matches the `scan_name` recorded during the MFT scan.
+/// Used to avoid displaying a different file's path if an MFT slot was recycled between scan and lookup.
+pub fn resolved_matches_scan_name(resolved_path: &str, scan_name: &str) -> bool {
+    let trimmed = resolved_path.trim_end_matches(['\\', '/']);
+    let scan = scan_name.trim();
+    if trimmed.is_empty() || scan.is_empty() {
+        return false;
+    }
+    let leaf = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
+    !leaf.is_empty() && leaf.eq_ignore_ascii_case(scan)
+}
+
 /// Extracts the non-zero NTFS sequence number from an in-use `FILE` record segment header.
 pub fn extract_record_sequence(record: &[u8]) -> Option<u16> {
     if record.len() < 0x18 || &record[0..4] != b"FILE" {
@@ -112,7 +124,9 @@ fn query_record_sequence(drive: char, file_id: u32) -> Option<u16> {
 }
 
 /// Resolves an NTFS MFT record index on `drive` to its DOS path via `FSCTL_GET_NTFS_FILE_RECORD` + `OpenFileById`.
-/// Returns `None` if the record is unused, the volume cannot be opened, the file disappeared, or access is denied.
+/// Strictly display-only: a post-scan sequence lookup cannot prove scan-time identity after slot reuse and must never
+/// authorize destructive actions. Returns `None` if the record is unused, the volume cannot be opened, the file
+/// disappeared, or access is denied.
 pub fn resolve_record_path(drive: char, file_id: u32) -> Option<String> {
     if !drive.is_ascii_alphabetic() {
         return None;
@@ -199,6 +213,17 @@ mod tests {
         assert_eq!(build_file_reference(0x1234_5678, 0), None);
         let packed = build_file_reference(0x0012_3456, 0x0007).unwrap() as u64;
         assert_eq!(packed, 0x0007_0000_0012_3456);
+    }
+
+    #[test]
+    fn resolved_name_guard_rejects_recycled_slot_mismatch() {
+        assert!(resolved_matches_scan_name(r"C:\Users\david\data.bin", "data.bin"));
+        assert!(resolved_matches_scan_name(r"C:\Users\david\Data.BIN", "data.bin"));
+        assert!(resolved_matches_scan_name(r"C:\Users\david\folder\", "folder"));
+        assert!(!resolved_matches_scan_name(r"C:\Users\david\other.bin", "data.bin"));
+        assert!(!resolved_matches_scan_name("", "data.bin"));
+        assert!(!resolved_matches_scan_name(r"C:\Users\david\data.bin", ""));
+        assert!(!resolved_matches_scan_name(r"\\\", "data.bin"));
     }
 
     #[test]

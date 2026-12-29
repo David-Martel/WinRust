@@ -92,20 +92,23 @@ fn depth_of(recs: &HashMap<u32, Rec>, mut id: u32, cap: usize) -> usize {
 
 fn scan_args<'a>(args: impl IntoIterator<Item = &'a str>) -> Option<(Option<char>, usize, usize)> {
     let mut args = args.into_iter();
-    let (mut drive, mut top, mut depth) = (None, None, None);
+    let (mut drive, mut top, mut depth, mut saw_all, mut saw_safe) = (None, None, None, false, false);
     while let Some(arg) = args.next() {
         match arg {
             "--top" | "--depth" => {
                 let value = args.next()?.parse().ok()?;
                 (if arg == "--top" { &mut top } else { &mut depth }).get_or_insert(value);
             }
-            "--logical" | "--json" | "--clean" | "--apply" | "--ask" | "--all" | "--safe" | "--restore" | "--purge" | "--purge-old" => {}
+            "--all" => saw_all = true,
+            "--safe" => saw_safe = true,
+            "--logical" | "--json" | "--clean" | "--apply" | "--ask" | "--restore" | "--purge" | "--purge-old" => {}
             _ => match arg.as_bytes() {
                 [c, b':'] | [c, b':', b'\\' | b'/'] if c.is_ascii_alphabetic() && drive.is_none() => drive = Some(c.to_ascii_uppercase() as char),
                 _ => return None,
             },
         }
     }
+    if saw_all && saw_safe { return None; }
     Some((drive, top.unwrap_or(20), depth.unwrap_or(2)))
 }
 
@@ -141,7 +144,7 @@ fn main() {
     dirs.retain(|&(id, _)| depth_of(&recs, id, depth.saturating_add(1)) <= depth);
     dirs.sort_by_key(|&(_, s)| std::cmp::Reverse(s));
     files.sort_by_key(|&(_, s)| std::cmp::Reverse(s));
-    let rows = |v: &[(u32, u64)]| -> Vec<(String, u64)> { v.iter().take(top).map(|&(id, s)| { let mut p = path_of(&recs, id, drive).0; if winrust_common::mft_resolve::needs_orphan_resolve(&p) { if let Some(r) = winrust_common::mft_resolve::resolve_record_path(drive, id) { p = r; } } (p, s) }).collect() };
+    let rows = |v: &[(u32, u64)]| -> Vec<(String, u64)> { v.iter().take(top).map(|&(id, s)| { let mut p = path_of(&recs, id, drive).0; if winrust_common::mft_resolve::needs_orphan_resolve(&p) { if let Some(r) = winrust_common::mft_resolve::resolve_record_path(drive, id) { if recs.get(&id).is_some_and(|rec| winrust_common::mft_resolve::resolved_matches_scan_name(&r, &rec.name)) { p = r; } } } (p, s) }).collect() };
     let (d, f) = (rows(&dirs), rows(&files));
     if json {
         let j = |v: &[(String, u64)]| v.iter().map(|(p, s)| format!("{{\"path\":\"{}\",\"bytes\":{s}}}", json_escape(p))).collect::<Vec<_>>().join(",");
@@ -173,6 +176,10 @@ mod tests {
         }
         assert_eq!(scan_args(["C:", "D:"]), None);
         assert_eq!(scan_args(["--depth", r"D:\"]), None);
+        assert_eq!(scan_args(["--clean", "--safe", "--all"]), None);
+        assert_eq!(scan_args(["--clean", "--apply", "--safe", "--all"]), None);
+        assert_eq!(scan_args(["--clean", "--safe"]), Some((None, 20, 2)));
+        assert_eq!(scan_args(["--clean", "--all"]), Some((None, 20, 2)));
     }
 
     #[test]
