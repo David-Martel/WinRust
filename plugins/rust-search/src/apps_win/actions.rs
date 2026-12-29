@@ -8,7 +8,7 @@ pub(super) unsafe fn start_prepare(h: HWND, entry: store::IndexEntry) {
     let hw = h as isize;
     std::thread::spawn(move || {
         let manifest = store::fetch_manifest(&entry.repo, &entry.commit);
-        unsafe { PostMessageW(hw as HWND, WM_APPS_MANIFEST, 0, Box::into_raw(Box::new((entry, manifest))) as isize) };
+        unsafe { let _ = post_box(hw as HWND, WM_APPS_MANIFEST, (entry, manifest)); }
     });
 }
 
@@ -78,7 +78,7 @@ unsafe fn start_install(h: HWND, entry: store::IndexEntry) {
             Ok(_) => String::new(),
             Err(err) => install_error(&err),
         };
-        unsafe { PostMessageW(hw as HWND, WM_APPS_INSTALL_DONE, 0, Box::into_raw(Box::new(msg)) as isize) };
+        unsafe { let _ = post_box(hw as HWND, WM_APPS_INSTALL_DONE, msg); }
     });
 }
 

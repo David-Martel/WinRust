@@ -34,14 +34,14 @@ static RUNNING: Mutex<Vec<(String, char, usize)>> = Mutex::new(Vec::new());
 struct Running((String, char, usize));
 impl Drop for Running {
     fn drop(&mut self) {
-        RUNNING.lock().unwrap().retain(|k| *k != self.0);
+        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).retain(|k| *k != self.0);
     }
 }
 
 /// A worker thread for a timer block, unless its last run has not ended: a slow one must not pile up.
 fn spawn_once(sc: &Script, kind: char, block: usize, job: impl FnOnce() + Send + 'static) {
     let key = (sc.name.clone(), kind, block);
-    let mut running = RUNNING.lock().unwrap();
+    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     if running.contains(&key) {
         return;
     }
@@ -76,12 +76,32 @@ fn fire(sc: Arc<Script>, f: rhai::FnPtr, args: impl rhai::FuncArgs + Send + 'sta
 
 fn write_widgets() {
     static LAST: Mutex<String> = Mutex::new(String::new());
-    let mut last = LAST.lock().unwrap();
-    let mut w = WIDGETS.lock().unwrap().clone();
+    let mut w = WIDGETS.lock().unwrap_or_else(|e| e.into_inner()).clone();
     w.sort_by_key(|x| (x.0, x.1));
     let body = winrust_common::mods::format_widgets(w.iter().map(|x| x.2.as_str()));
-    if *last != body && winrust_common::mods::write_widgets(&body).is_ok() {
-        *last = body;
+    if *LAST.lock().unwrap_or_else(|e| e.into_inner()) == body {
+        return;
+    }
+    if winrust_common::mods::write_widgets(&body).is_ok() {
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = body;
+    }
+}
+
+#[cfg(test)]
+mod running_tests {
+    use super::*;
+
+    #[test]
+    fn running_drop_clears_entry_even_after_poison() {
+        let key = ("__poison_probe__".to_owned(), 'e', usize::MAX);
+        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(key.clone());
+        let _ = std::panic::catch_unwind(|| {
+            let _g = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+            panic!("intentional poison");
+        });
+        assert!(RUNNING.is_poisoned());
+        drop(Running(key.clone()));
+        assert!(!RUNNING.lock().unwrap_or_else(|e| e.into_inner()).contains(&key));
     }
 }
 
