@@ -74,6 +74,13 @@ Compare imported objects with the pinned upstream hashes and check GitHub's veri
 on the matching repository. Keep the original authors. Never add keys to the trust store simply
 to clear a warning. If identity enforcement rejects an import, stop and review the policy with the owner.
 
+Use the ignored `worktrees/` directory for parallel checkouts. The
+[search manifest](../../plugins/rust-search/Cargo.toml) declares its own workspace
+so Cargo stops before reaching the outer checkout. Keep its separate lockfile and
+unwind profile. To test this boundary, run `./scripts/check.ps1 -DependenciesOnly`
+from the nested checkout after entering the fleet environment. Both locked trees
+must report the same sha2 and zip versions.
+
 On a Windows fleet machine with Git Guard, PowerShell 7 and CargoTools, review the
 [downstream hook](../../.git-guard/pre-push.local), then run `git config --local winrust.fleetChecks true`.
 Git Guard 0.2.29 replays the push refs after its identity, hygiene and policy checks.
