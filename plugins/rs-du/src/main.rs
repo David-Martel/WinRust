@@ -141,7 +141,7 @@ fn main() {
     dirs.retain(|&(id, _)| depth_of(&recs, id, depth.saturating_add(1)) <= depth);
     dirs.sort_by_key(|&(_, s)| std::cmp::Reverse(s));
     files.sort_by_key(|&(_, s)| std::cmp::Reverse(s));
-    let rows = |v: &[(u32, u64)]| -> Vec<(String, u64)> { v.iter().take(top).map(|&(id, s)| (path_of(&recs, id, drive).0, s)).collect() };
+    let rows = |v: &[(u32, u64)]| -> Vec<(String, u64)> { v.iter().take(top).map(|&(id, s)| { let mut p = path_of(&recs, id, drive).0; if winrust_common::mft_resolve::needs_orphan_resolve(&p) { if let Some(r) = winrust_common::mft_resolve::resolve_record_path(drive, id) { p = r; } } (p, s) }).collect() };
     let (d, f) = (rows(&dirs), rows(&files));
     if json {
         let j = |v: &[(String, u64)]| v.iter().map(|(p, s)| format!("{{\"path\":\"{}\",\"bytes\":{s}}}", json_escape(p))).collect::<Vec<_>>().join(",");

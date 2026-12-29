@@ -4,8 +4,8 @@ use windows::Win32::{Graphics::Imaging::*, System::Com::*};
 use windows_sys::Win32::{Graphics::Gdi::*, Storage::FileSystem::*};
 
 pub(crate) fn is_local(meta: &fs::Metadata) -> bool {
-    meta.file_attributes() & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_REPARSE_POINT
-        | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) == 0
+    let attrs = meta.file_attributes();
+    attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 && !crate::finding::is_cloud_placeholder(attrs)
 }
 
 pub(crate) fn open_local(path: &Path, max: u64) -> Option<fs::File> {

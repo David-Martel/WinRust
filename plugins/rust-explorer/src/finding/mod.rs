@@ -6,6 +6,8 @@ mod indexed;
 mod lan;
 mod local;
 mod net;
+mod providers;
+pub(crate) use providers::is_cloud_placeholder;
 mod recent;
 mod scope;
 mod sizes;

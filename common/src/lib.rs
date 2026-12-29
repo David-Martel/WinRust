@@ -41,6 +41,7 @@ pub mod mem;
 pub mod mft;
 pub(crate) mod mft_walk;
 pub mod mft_read;
+pub mod mft_resolve;
 pub mod mft_runs;
 pub mod mods;
 pub mod numbers;
