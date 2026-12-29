@@ -21,6 +21,35 @@ Describe 'WinRust package check placement' {
         { Get-WinRustLoad } | Should -Throw '*full probe required*'
     }
 
+    # Protects the actual build queue. Detects the wrong override, fallback or missing ticket directory.
+    # Needs temporary queues and mocked counters. Breadcrumb: scripts/fleet-check.ps1 Get-WinRustLoad.
+    It 'checks the wrapper queue without machine discovery for a usable override' {
+        Mock Import-Module {} -ParameterFilter { $Name -contains 'CargoTools' }
+        Mock Get-Process {} -ParameterFilter { $Name -contains 'Runner.Worker' }
+        Mock Get-CimInstance { [pscustomobject]@{ FreePhysicalMemory=24MB; FreeVirtualMemory=32MB; LoadPercentage=5 } }
+        function Get-MachineConfig { throw 'unexpected machine discovery' }
+        $oldCargo, $oldPcai = $env:CARGOTOOLS_CACHE_ROOT, $env:PCAI_CACHE_ROOT
+        try {
+            $env:CARGOTOOLS_CACHE_ROOT = Join-Path $TestDrive cargo
+            $env:PCAI_CACHE_ROOT = Join-Path $TestDrive pcai
+            $queue = 'cargo-queue/tickets'
+            $null = New-Item -ItemType Directory (Join-Path $env:CARGOTOOLS_CACHE_ROOT $queue)
+            $pcai = New-Item -ItemType Directory (Join-Path $env:PCAI_CACHE_ROOT $queue)
+            $null = New-Item -ItemType File (Join-Path $pcai.FullName ticket)
+            (Get-WinRustLoad).Tickets | Should -Be 0
+            $env:CARGOTOOLS_CACHE_ROOT = $null
+            (Get-WinRustLoad).Tickets | Should -Be 1
+            $env:CARGOTOOLS_CACHE_ROOT = Join-Path $TestDrive missing
+            { Get-WinRustLoad } | Should -Throw '*unexpected machine discovery*'
+            $env:CARGOTOOLS_CACHE_ROOT = $TestDrive
+            { Get-WinRustLoad } | Should -Throw '*tickets*'
+            $env:CARGOTOOLS_CACHE_ROOT = 'relative'
+            { Get-WinRustLoad } | Should -Throw '*Ambiguous*'
+        } finally {
+            $env:CARGOTOOLS_CACHE_ROOT, $env:PCAI_CACHE_ROOT = $oldCargo, $oldPcai
+        }
+    }
+
     # Protects interactive workers. Detects unsafe admission or a gate that always rejects.
     # Needs only PowerShell. Breadcrumb: scripts/fleet-check.ps1 Test-WinRustCapacity.
     It 'requires matching identity, complete counters and room for the configured reserve' {
@@ -45,6 +74,23 @@ Describe 'WinRust package check placement' {
         (ConvertTo-WinRustWorker 'fast-usb=builder,12').Alias | Should -Be 'fast-usb'
         foreach ($entry in '-bad=builder,12','fast=builder,0','fast=builder','fast=builder,10 rest','fast=bad;cmd,12') {
             { ConvertTo-WinRustWorker $entry } | Should -Throw
+        }
+    }
+
+    # Protects fallback routes. Detects duplicate busy probes and lost alternatives after a failed probe.
+    # Needs mocked replies. Breadcrumb: scripts/fleet-check.ps1 Find-WinRustWorker.
+    It 'skips another route only after a matching host confirms a running build' {
+        Mock Read-WinRustWorker {
+            if ($Worker.Alias -eq 'down') { throw 'offline' }
+            if ($Worker.Alias -eq 'busy') { return @{ Hostname='BUILDER'; Busy=1 } }
+            if ($Worker.Alias -eq 'wrong') { return @{ Hostname='other'; Busy=1 } }
+            if ($Worker.Alias -eq 'malformed') { return @{ Hostname='builder'; Busy='1' } }
+            New-QuietSample
+        }
+        Find-WinRustWorker @('busy=builder,10','spare=builder,10') | Should -BeNullOrEmpty
+        Should -Invoke Read-WinRustWorker -Exactly -Times 0 -ParameterFilter { $Worker.Alias -eq 'spare' }
+        foreach ($first in 'down','wrong','low','malformed') {
+            (Find-WinRustWorker @("$first=builder,30",'spare=builder,10')).Alias | Should -Be 'spare'
         }
     }
 
