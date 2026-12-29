@@ -119,12 +119,13 @@ impl Data {
                 net: self.net.get(&pid).copied().unwrap_or(0.0),
                 gpu: self.sample.gpu_by_pid.get(&pid).copied().unwrap_or(0.0),
                 reasons,
-                user: self.user_cache.get(&pid).and_then(Option::as_deref).map_or_else(|| system_user().into(), str::to_string),
+                user: self.user_cache.get(&(pid, start_time)).and_then(Option::as_deref).map_or_else(|| system_user().into(), str::to_string),
                 title: titles.remove(&pid),
             });
         }
         self.assessed.retain(|pid| cur.contains_key(&pid));
-        self.user_cache.retain(|k, _| cur.contains_key(k));
+        let alive_ident: std::collections::HashSet<(u32, u64)> = self.procs.iter().map(|p| (p.pid, p.start_time)).collect();
+        self.user_cache.retain(|k, _| alive_ident.contains(k));
         self.efficiency.retain(|p| cur.contains_key(p));
         self.suspended.retain(|p| cur.contains_key(p));
 
@@ -407,7 +408,10 @@ mod tests {
         use super::super::slow::SlowSample;
         let mut d = Data::new(store::Settings::default());
         let me = std::process::id();
-        let mut g1 = gather(&d.sources());
+        let src0 = d.sources();
+        let mut g1 = gather(&src0);
+        let me_start = src0.lock().unwrap().sys.processes().values().find(|p| p.pid().as_u32() == me).unwrap().start_time();
+        drop(src0);
         let mk_disk = |number: u32, letters: &str| perf::DiskSample { number, letters: letters.into(), ..Default::default() };
         let mk_info = |number: u32, model: &str| hw::DiskInfo { number, model: model.into(), ..Default::default() };
 
@@ -415,7 +419,7 @@ mod tests {
         g1.cpu.proc_cpu.insert(me, 0.0);
         g1.sample.disks.clear();
         g1.slow.storage = None;
-        g1.slow.new_users.insert(me, Some("alice".into()));
+        g1.slow.new_users.insert((me, me_start), Some("alice".into()));
         g1.slow.disk_meta.insert(0, (mk_info(0, "DiskZero"), 1024));
         d.apply(g1);
         assert_eq!(d.ticks, 1);
@@ -444,7 +448,7 @@ mod tests {
 
         // Tick 3: None owner falls back to Russian SYSTEM; updated disk_meta refreshes existing DiskState.
         let mut slow3 = SlowSample::default();
-        slow3.new_users.insert(me, None);
+        slow3.new_users.insert((me, me_start), None);
         slow3.disk_meta.insert(0, (mk_info(0, "DiskZero-Updated"), 2048));
         d.apply(Gathered {
             dt: 1.0,

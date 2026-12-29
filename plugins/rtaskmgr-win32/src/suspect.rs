@@ -257,36 +257,57 @@ fn verdict_with_signer(rc: u32, signer: Option<&str>) -> Sig {
     }
 }
 
+const SIG_CACHE_CAP: usize = 2048;
+
+type SigKey = (String, u64, u64);
+
+fn sig_key(path: &str) -> SigKey {
+    let (mtime, len) = std::fs::metadata(path).ok().map_or((0, 0), |m| {
+        let mt = m.modified().ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs());
+        (mt, m.len())
+    });
+    (path.to_string(), mtime, len)
+}
+
 /// Кэш проверок подписи: проверка идёт в фоновом потоке, чтобы не тормозить интерфейс.
 pub struct SigCache {
-    map: Arc<Mutex<HashMap<String, Sig>>>,
-    tx: mpsc::Sender<String>,
+    map: Arc<Mutex<HashMap<SigKey, Sig>>>,
+    tx: mpsc::Sender<SigKey>,
 }
 
 impl SigCache {
     pub fn new() -> Self {
         let map = Arc::new(Mutex::new(HashMap::new()));
-        let (tx, rx) = mpsc::channel::<String>();
+        let (tx, rx) = mpsc::channel::<SigKey>();
         let m = map.clone();
         std::thread::spawn(move || {
-            for p in rx {
-                let s = verify(&p);
-                if let Ok(mut g) = m.lock() {
-                    g.insert(p, s);
-                }
+            for key in rx {
+                let s = verify(&key.0);
+                let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
+                g.insert(key, s);
             }
         });
         Self { map, tx }
     }
 
-    /// Сразу возвращает известный результат; для нового файла ставит проверку в очередь и отдаёт Unknown.
+    fn insert_pending(g: &mut HashMap<SigKey, Sig>, key: SigKey, cap: usize) {
+        if g.len() >= cap {
+            g.clear();
+        }
+        g.insert(key, Sig::Unknown);
+    }
+
+    /// Сразу возвращает известный результат; для нового или изменённого файла ставит проверку в очередь и отдаёт Unknown.
     pub fn get(&self, path: &str) -> Sig {
-        let Ok(mut g) = self.map.lock() else { return Sig::Unknown };
-        if let Some(s) = g.get(path) {
+        let key = sig_key(path);
+        let mut g = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = g.get(&key) {
             return *s;
         }
-        g.insert(path.to_string(), Sig::Unknown);
-        let _ = self.tx.send(path.to_string());
+        Self::insert_pending(&mut g, key.clone(), SIG_CACHE_CAP);
+        let _ = self.tx.send(key);
         Sig::Unknown
     }
 }
@@ -311,6 +332,18 @@ mod tests {
         assert!(r.is_empty());
         let r = assess(&facts("svchost.exe", r"C:\Windows\System32\svchost.exe", Some("services.exe"), true, Sig::Unknown));
         assert!(r.is_empty());
+    }
+
+    #[test]
+    fn sig_cache_bounds_entries_and_keys_by_mtime_and_size() {
+        let mut map = HashMap::new();
+        SigCache::insert_pending(&mut map, ("a.exe".into(), 10, 100), 2);
+        SigCache::insert_pending(&mut map, ("b.exe".into(), 10, 100), 2);
+        assert_eq!(map.len(), 2);
+        SigCache::insert_pending(&mut map, ("a.exe".into(), 11, 100), 2);
+        assert_eq!(map.len(), 1);
+        assert!(map.contains_key(&("a.exe".into(), 11, 100)));
+        assert!(!map.contains_key(&("a.exe".into(), 10, 100)));
     }
 
     #[test]
