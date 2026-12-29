@@ -164,20 +164,6 @@ pub fn load() -> Vec<App> {
     super::join(shortcuts, apps_folder().into_iter().filter(|(_, id)| !program_path(id).is_some_and(|f| super::is_gone(&f))))
 }
 
-#[cfg(test)]
-mod gone_tests {
-    use super::*;
-
-    #[test]
-    fn drop_gone_removes_case_insensitive_matches() {
-        *GONE.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::collections::HashSet::from([r"c:\apps\dead.lnk".into()]));
-        let mut found = vec![r"C:\Apps\DEAD.lnk".into(), r"C:\Apps\Live.lnk".into()];
-        drop_gone(&mut found);
-        assert_eq!(found, vec![r"C:\Apps\Live.lnk"]);
-        *GONE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    }
-}
-
 static CACHE: Mutex<Option<(Instant, Arc<Vec<App>>)>> = Mutex::new(None);
 static LOADING: AtomicBool = AtomicBool::new(false);
 
@@ -214,4 +200,18 @@ pub fn refresh_if_older(age: Duration) {
 /// The display name of the app search row `row`, from the apps read last.
 pub fn name_of(row: &str) -> Option<String> {
     CACHE.lock().unwrap().as_ref()?.1.iter().find(|a| a.row.eq_ignore_ascii_case(row)).map(|a| a.name.clone())
+}
+
+#[cfg(test)]
+mod gone_tests {
+    use super::*;
+
+    #[test]
+    fn drop_gone_removes_case_insensitive_matches() {
+        *GONE.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::collections::HashSet::from([r"c:\apps\dead.lnk".into()]));
+        let mut found = vec![r"C:\Apps\DEAD.lnk".into(), r"C:\Apps\Live.lnk".into()];
+        drop_gone(&mut found);
+        assert_eq!(found, vec![r"C:\Apps\Live.lnk"]);
+        *GONE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }
