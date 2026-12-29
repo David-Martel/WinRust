@@ -25,12 +25,20 @@ function Get-WinRustLoad {
     $busy = @(Get-Process -Name $builders -ErrorAction SilentlyContinue).Count
     if ($busy) { return @{ Hostname = [Environment]::MachineName; Busy = $busy } }
     Import-Module CargoTools -MinimumVersion 0.9.2
-    $machine = Get-MachineConfig
-    $queue = Join-Path $machine.CacheRoot 'cargo-queue/tickets'
+    # Match CargoTools Resolve-CacheRoot. A missing primary falls back directly
+    # to machine configuration. Keep this probe self-contained for SSH.
+    $cache = if ($env:CARGOTOOLS_CACHE_ROOT) { $env:CARGOTOOLS_CACHE_ROOT } else { $env:PCAI_CACHE_ROOT }
+    if ($cache -and ($cache -notmatch '^[a-z]:[\\/]' -or [Management.Automation.WildcardPattern]::ContainsWildcardCharacters($cache))) {
+        throw 'Ambiguous cache root'
+    }
+    if (!$cache -or !(Test-Path -LiteralPath $cache)) { $cache = (Get-MachineConfig).CacheRoot }
+    if ($cache -notmatch '^[a-z]:[\\/]') { throw 'Expected an absolute local cache root' }
+    $queue = Join-Path $cache 'cargo-queue/tickets'
+    if (!(Test-Path -LiteralPath $queue -PathType Container)) { throw 'Missing queue tickets directory' }
     $os = Get-CimInstance Win32_OperatingSystem
     $cpu = (Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average
     if ($null -eq $cpu -or !$os.FreePhysicalMemory -or !$os.FreeVirtualMemory) { throw 'Missing counters' }
-    $disk = foreach ($path in $HOME,$machine.CacheRoot) {
+    $disk = foreach ($path in $HOME,$cache) {
         [IO.DriveInfo]::new([IO.Path]::GetPathRoot($path)).AvailableFreeSpace
     }
     @{
@@ -79,12 +87,17 @@ function Read-WinRustWorker($Worker) {
 }
 
 function Find-WinRustWorker([string[]]$Entries) {
+    $busyHosts = @{}
     foreach ($entry in $Entries) {
         $worker = ConvertTo-WinRustWorker $entry
-        if ($worker.Hostname -eq [Environment]::MachineName) { continue }
+        if ($worker.Hostname -eq [Environment]::MachineName -or $busyHosts[$worker.Hostname]) { continue }
         try {
             $sample = Read-WinRustWorker $worker
             if (Test-WinRustCapacity $sample $worker.Hostname $worker.Minimum) { return $worker }
+            if ($sample.Hostname -is [string] -and $sample.Hostname -eq $worker.Hostname -and
+                ($sample.Busy -is [int] -or $sample.Busy -is [long]) -and $sample.Busy -gt 0) {
+                $busyHosts[$worker.Hostname] = $true
+            }
             Write-Verbose "$($worker.Alias) busy or below reserve"
         } catch { Write-Warning "$($worker.Alias) unavailable. $_" }
     }

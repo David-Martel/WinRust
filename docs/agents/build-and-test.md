@@ -36,9 +36,17 @@ The first matching idle worker needs CPU load at most 50%, its configured availa
 two more GiB than that in commit headroom and 10 GiB free on both user and cache volumes.
 Missing counters, build processes and queue tickets block placement. A worker already building
 or running an Actions job returns only its hostname and busy count to avoid loading CargoTools
-for a rejection. An idle worker still measures all counters and checks the process list again
-after setup. The worker checks again
-under an exclusive user lock before each phase. It limits Cargo, CMake and tests to two jobs,
+for a rejection. A confirmed running build skips later aliases for that computer during this
+selection only. Connection failures, identity mismatches and insufficient memory leave alternative
+routes available. An idle worker measures all counters and checks the process list again after setup.
+
+The probe checks disk space and queue tickets under the worker's CargoTools cache root.
+It uses `CARGOTOOLS_CACHE_ROOT` first and considers `PCAI_CACHE_ROOT` only if the first is unset
+or empty. If the chosen directory is absent, CargoTools falls back to the machine configuration.
+Use absolute local drive paths without wildcards. A missing ticket directory blocks placement.
+The [queue and route tests](../../scripts/fleet-check.Tests.ps1) use local fixtures.
+
+The worker checks again under an exclusive user lock before each phase. It limits Cargo, CMake and tests to two jobs,
 uses one CargoTools slot and builds offline. Provision missing locked crates separately.
 A busy pool returns a failure without a local compile. A transfer, admission or build error
 after selection stops the run. Check the printed job ID on that worker before retrying.
