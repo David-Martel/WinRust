@@ -5,8 +5,8 @@ param([Alias('p')][string]$Package, [switch]$DependenciesOnly, [switch]$Fleet)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 if ($Fleet) {
-    if ($DependenciesOnly -or !$Package -or $PSVersionTable.PSVersion.Major -lt 7) {
-        throw 'Use pwsh 7 with -Fleet -p <package> alone. See docs/agents/build-and-test.md.'
+    if ($DependenciesOnly -or !$Package -or $PSVersionTable.PSVersion -lt [version]'7.4') {
+        throw 'Use pwsh 7.4+ with -Fleet -p <package> alone. See docs/agents/build-and-test.md.'
     }
     Push-Location $root
     try {

@@ -14,7 +14,7 @@ cargo test --locked --manifest-path plugins/rust-search/Cargo.toml --profile ben
 
 ### Offload one package from a trusted Windows checkout
 
-Use PowerShell 7 and Windows OpenSSH. Review the committed source first. Build scripts and tests
+Use PowerShell 7.4 or later on both ends and Windows OpenSSH. Review the committed source first. Build scripts and tests
 run as the remote account. Configure trusted workers with verified SSH host keys, CargoTools
 0.9.2 or newer, an initialized queue, the pinned compiler, MSVC and cached dependencies.
 Substitute the SSH alias, computer name and minimum available GiB. Add one entry per worker

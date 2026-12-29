@@ -19,6 +19,7 @@ function Test-WinRustCapacity($Sample, $Expected, $Minimum) {
 # The queue status command can prune tickets. Count them without modifying them.
 function Get-WinRustLoad {
     $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
     Import-Module CargoTools -MinimumVersion 0.9.2
     $machine = Get-MachineConfig
     $queue = Join-Path $machine.CacheRoot 'cargo-queue/tickets'
@@ -29,7 +30,7 @@ function Get-WinRustLoad {
         [IO.DriveInfo]::new([IO.Path]::GetPathRoot($path)).AvailableFreeSpace
     }
     @{
-        Hostname = $env:COMPUTERNAME
+        Hostname = [Environment]::MachineName
         Cpu = [int][math]::Ceiling($cpu)
         Available = [int][math]::Floor($os.FreePhysicalMemory / 1MB)
         Commit = [int][math]::Floor($os.FreeVirtualMemory / 1MB)
@@ -64,7 +65,7 @@ function Invoke-WinRustTransport($Tool, $Arguments, [int]$Seconds) {
 
 function Invoke-WinRustSsh($Worker, $Code, $Seconds) {
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Code))
-    Invoke-WinRustTransport ssh @($Worker.Alias, 'pwsh.exe','-NoProfile','-NonInteractive','-EncodedCommand',$encoded) $Seconds
+    Invoke-WinRustTransport ssh @($Worker.Alias, 'pwsh.exe','-NoProfile','-NonInteractive','-OutputFormat','Text','-EncodedCommand',$encoded) $Seconds
 }
 
 function Read-WinRustWorker($Worker) {
@@ -76,7 +77,7 @@ function Read-WinRustWorker($Worker) {
 function Find-WinRustWorker([string[]]$Entries) {
     foreach ($entry in $Entries) {
         $worker = ConvertTo-WinRustWorker $entry
-        if ($worker.Hostname -eq $env:COMPUTERNAME) { continue }
+        if ($worker.Hostname -eq [Environment]::MachineName) { continue }
         try {
             $sample = Read-WinRustWorker $worker
             if (Test-WinRustCapacity $sample $worker.Hostname $worker.Minimum) { return $worker }
@@ -110,7 +111,8 @@ function Invoke-WinRustPackage($Package, $Expected, $Minimum, $State, $Job) {
         foreach ($phase in 'clippy','test') {
             $sample = Get-WinRustLoad
             if (!(Test-WinRustCapacity $sample $Expected $Minimum)) {
-                throw "Deferred before $phase. Worker no longer eligible."
+                $reason = $sample | ConvertTo-Json -Compress
+                throw "Deferred before $phase on $Expected. Worker no longer eligible. $reason"
             }
             $options = if ($phase -eq 'clippy') { @('--all-targets','--','-D','warnings') } else { @('--no-nextest') }
             $log = "$State/$Job-$phase.log"
@@ -177,7 +179,7 @@ $script:WinRustBootstrap = {
     param($Expected, $Minimum, $Job, $Hash, $Package)
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
-    if ($env:COMPUTERNAME -ne $Expected) { throw 'Wrong destination' }
+    if ([Environment]::MachineName -ne $Expected) { throw 'Wrong destination' }
     $zip = Join-Path $HOME "$Job.zip"
     if ((Get-FileHash -LiteralPath $zip).Hash -ne $Hash) { throw 'Archive mismatch' }
     $state = Join-Path $HOME '.local/state/WinRust/checks'
@@ -188,6 +190,9 @@ $script:WinRustBootstrap = {
     try {
         . ./scripts/fleet-check.ps1
         Invoke-WinRustPackage $Package $Expected $Minimum $state $Job
+    } catch {
+        "$Job failed. $_"
+        exit 1
     } finally { Pop-Location }
     try {
         Remove-WinRustInputs $source $zip

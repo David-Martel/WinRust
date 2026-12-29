@@ -34,7 +34,7 @@ Describe 'WinRust package check placement' {
         }
     }
 
-    # Protects existing work. Detects accidental local fallback and duplicate submissions.
+    # Protects existing work. Detects probes of this computer and needless probes after selection.
     # Needs mocked probes. Breadcrumb: scripts/fleet-check.ps1 Find-WinRustWorker.
     It 'passes a busy worker, preserves preference and defers if nobody qualifies' {
         Mock Read-WinRustWorker {
@@ -45,6 +45,8 @@ Describe 'WinRust package check placement' {
         }
         $pool = @('offline=builder,10','busy=builder,10','ready=builder,10','later=builder,10')
         (Find-WinRustWorker $pool).Alias | Should -Be 'ready'
+        Find-WinRustWorker @("self=$([Environment]::MachineName),10") | Should -BeNullOrEmpty
+        Should -Invoke Read-WinRustWorker -Exactly -Times 0 -ParameterFilter { $Worker.Alias -eq 'self' }
         Find-WinRustWorker $pool[0..1] | Should -BeNullOrEmpty
         Should -Invoke Read-WinRustWorker -Exactly -Times 0 -ParameterFilter { $Worker.Alias -eq 'later' }
     }
