@@ -74,35 +74,31 @@ fn fire(sc: Arc<Script>, f: rhai::FnPtr, args: impl rhai::FuncArgs + Send + 'sta
     });
 }
 
-fn write_widgets() {
-    static LAST: Mutex<String> = Mutex::new(String::new());
-    let mut w = WIDGETS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+fn flush_widgets_with(
+    write_lock: &Mutex<()>,
+    widgets: &Mutex<Vec<(usize, usize, String)>>,
+    last: &Mutex<String>,
+    writer: impl FnOnce(&str) -> Result<(), String>,
+) {
+    let _write = write_lock.lock().unwrap_or_else(|e| e.into_inner());
+    let mut w = widgets.lock().unwrap_or_else(|e| e.into_inner()).clone();
     w.sort_by_key(|x| (x.0, x.1));
     let body = winrust_common::mods::format_widgets(w.iter().map(|x| x.2.as_str()));
-    if *LAST.lock().unwrap_or_else(|e| e.into_inner()) == body {
+    let mut prev = last.lock().unwrap_or_else(|e| e.into_inner());
+    if *prev == body {
         return;
     }
-    if winrust_common::mods::write_widgets(&body).is_ok() {
-        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = body;
+    if writer(&body).is_ok() {
+        *prev = body;
     }
 }
 
-#[cfg(test)]
-mod running_tests {
-    use super::*;
-
-    #[test]
-    fn running_drop_clears_entry_even_after_poison() {
-        let key = ("__poison_probe__".to_owned(), 'e', usize::MAX);
-        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(key.clone());
-        let _ = std::panic::catch_unwind(|| {
-            let _g = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-            panic!("intentional poison");
-        });
-        assert!(RUNNING.is_poisoned());
-        drop(Running(key.clone()));
-        assert!(!RUNNING.lock().unwrap_or_else(|e| e.into_inner()).contains(&key));
-    }
+fn write_widgets() {
+    static WRITE_LOCK: Mutex<()> = Mutex::new(());
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    flush_widgets_with(&WRITE_LOCK, &WIDGETS, &LAST, |body| {
+        winrust_common::mods::write_widgets(body).map_err(|e| e.to_string())
+    });
 }
 
 /// After the mods (re)load: timers, hooks and listeners for what the loaded mods use, nothing else.
@@ -312,5 +308,70 @@ mod tests {
         assert_eq!(rows.len(), 2, "{rows:?}");
         assert!(rows.iter().any(|r| r.contains("sopen:https://allowed.example/?q=hi")), "{rows:?}");
         assert!(rows.iter().any(|r| r.contains("sopen:https://github.com/HuhDept/WinRust")), "{rows:?}");
+    }
+}
+
+#[cfg(test)]
+mod running_tests {
+    use super::*;
+
+    #[test]
+    fn running_drop_clears_entry_even_after_poison() {
+        let key = ("__poison_probe__".to_owned(), 'e', usize::MAX);
+        RUNNING.lock().unwrap_or_else(|e| e.into_inner()).push(key.clone());
+        let _ = std::panic::catch_unwind(|| {
+            let _g = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+            panic!("intentional poison");
+        });
+        assert!(RUNNING.is_poisoned());
+        drop(Running(key.clone()));
+        assert!(!RUNNING.lock().unwrap_or_else(|e| e.into_inner()).contains(&key));
+    }
+
+    #[test]
+    fn flush_widgets_serializes_writes_without_holding_widgets_lock() {
+        use std::sync::{Barrier, mpsc};
+        let write_lock = Arc::new(Mutex::new(()));
+        let widgets = Arc::new(Mutex::new(vec![(0, 0, "A".to_string())]));
+        let last = Arc::new(Mutex::new(String::new()));
+        let writes = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let release = Arc::new(Barrier::new(2));
+
+        let (wl1, w1, l1, out1, rel1) = (Arc::clone(&write_lock), Arc::clone(&widgets), Arc::clone(&last), Arc::clone(&writes), Arc::clone(&release));
+        let t1 = std::thread::spawn(move || {
+            flush_widgets_with(&wl1, &w1, &l1, |body| {
+                entered_tx.send(()).unwrap();
+                rel1.wait();
+                out1.lock().unwrap().push(body.to_string());
+                Ok(())
+            });
+        });
+
+        entered_rx.recv().unwrap();
+        // Mutating WIDGETS must succeed while writer 1 is blocked in I/O.
+        *widgets.lock().unwrap() = vec![(0, 0, "B".to_string())];
+
+        let (wl2, w2, l2, out2) = (Arc::clone(&write_lock), Arc::clone(&widgets), Arc::clone(&last), Arc::clone(&writes));
+        let (t2_done_tx, t2_done_rx) = mpsc::channel();
+        let t2 = std::thread::spawn(move || {
+            flush_widgets_with(&wl2, &w2, &l2, |body| {
+                out2.lock().unwrap().push(body.to_string());
+                Ok(())
+            });
+            t2_done_tx.send(()).unwrap();
+        });
+
+        // Writer 2 must wait on WRITE_LOCK until writer 1 finishes.
+        assert!(t2_done_rx.recv_timeout(Duration::from_millis(80)).is_err());
+        release.wait();
+        t1.join().unwrap();
+        t2.join().unwrap();
+        t2_done_rx.recv().unwrap();
+
+        let expected_a = winrust_common::mods::format_widgets(["A"]);
+        let expected_b = winrust_common::mods::format_widgets(["B"]);
+        assert_eq!(*writes.lock().unwrap(), vec![expected_a, expected_b.clone()]);
+        assert_eq!(*last.lock().unwrap(), expected_b);
     }
 }
