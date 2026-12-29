@@ -1,9 +1,20 @@
 # The one command that says whether a change is good: clippy (warnings are errors) and tests of both Cargo projects.
 #   check.ps1              everything
 #   check.ps1 -p topbar    only one workspace package
-param([Alias('p')][string]$Package, [switch]$DependenciesOnly)
+param([Alias('p')][string]$Package, [switch]$DependenciesOnly, [switch]$Fleet)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
+if ($Fleet) {
+    if ($DependenciesOnly -or !$Package -or $PSVersionTable.PSVersion.Major -lt 7) {
+        throw 'Use pwsh 7 with -Fleet -p <package> alone. See docs/agents/build-and-test.md.'
+    }
+    Push-Location $root
+    try {
+        . "$PSScriptRoot/fleet-check.ps1"
+        Invoke-WinRustFleetCheck $Package
+    } finally { Pop-Location }
+    return
+}
 # Protects shared dependency versions across Cargo.toml and plugins/rust-search/Cargo.toml.
 # Detects missing crates, ambiguous versions and lockfile drift. Needs the pinned Cargo and both locks.
 if (-not $Package -or $DependenciesOnly) {

@@ -45,6 +45,7 @@ Omit `-Jobs` on shared or memory-constrained hosts. [enter-fleet.ps1](../../../s
 | Goal | Command |
 |---|---|
 | Strict clippy + tests (both locked roots) | `pwsh -NoProfile -File scripts/check.ps1` |
+| Offload a trusted committed package to an eligible Windows worker | `pwsh -NoProfile -File scripts/check.ps1 -Fleet -p <pkg>` after [local configuration](../../../docs/agents/build-and-test.md#offload-one-package-from-a-trusted-windows-checkout). Defer if all are busy. |
 | One workspace package | `pwsh -NoProfile -File scripts/check.ps1 -p <pkg>` |
 | Shared lockfile parity (`sha2`, `zip`) | `pwsh -NoProfile -File scripts/check.ps1 -DependenciesOnly` |
 | Plugins into `payload/` | `pwsh -NoProfile -File scripts/build-plugins.ps1` |

@@ -12,6 +12,42 @@ cargo test --locked --manifest-path plugins/rust-search/Cargo.toml --profile ben
 
 ## Windows fleet builds
 
+### Offload one package from a trusted Windows checkout
+
+Use PowerShell 7 and Windows OpenSSH. Review the committed source first. Build scripts and tests
+run as the remote account. Configure trusted workers with verified SSH host keys, CargoTools
+0.9.2 or newer, an initialized queue, the pinned compiler, MSVC and cached dependencies.
+Substitute the SSH alias, computer name and minimum available GiB. Add one entry per worker
+in preference order. Reserve more memory for machines running shared services.
+
+```powershell
+git config --local --add winrust.worker 'builder-usb=builder,12'
+pwsh -NoProfile -File ./scripts/check.ps1 -Fleet -p winrust-bench
+Invoke-Pester ./scripts/fleet-check.Tests.ps1
+```
+
+[check.ps1](../../scripts/check.ps1) runs [placement](../../scripts/fleet-check.ps1) only with
+`-Fleet`. It requires a clean checkout, sends a Git archive of HEAD and verifies SHA-256 before
+extracting into a fresh directory. Ignored inputs, nested repositories, uncommitted edits and
+packaging are outside this mode. Both strict Clippy and standard tests must pass. Use the regular
+workspace and search checks below for full validation. CI and Git Guard keep their existing calls.
+
+The first matching idle worker needs CPU load at most 50%, its configured available RAM,
+two more GiB than that in commit headroom and 10 GiB free on both user and cache volumes.
+Missing counters, build processes and queue tickets block placement. The worker checks again
+under an exclusive user lock before each phase. It limits Cargo, CMake and tests to two jobs,
+uses one CargoTools slot and builds offline. Provision missing locked crates separately.
+A busy pool returns a failure without a local compile. A transfer, admission or build error
+after selection stops the run. Check the printed job ID on that worker before retrying.
+
+The worker keeps a private target and per-job logs in `~/.local/state/WinRust/checks`.
+A failed or interrupted job can leave its job directory there and its ZIP in the worker home.
+Inspect logs, outstanding processes and tickets before retiring inputs. Never share the
+writable target over a network. Remove local routing with `git config --local --unset-all winrust.worker`.
+The [Pester checks](../../scripts/fleet-check.Tests.ps1) exercise admission and fallback without a live worker.
+
+### Local session
+
 In a fresh `pwsh -NoProfile` with CargoTools (tested with 0.9.2), run the
 [session setup](../../scripts/enter-fleet.ps1) before the commands above. Close that shell to discard its environment.
 
