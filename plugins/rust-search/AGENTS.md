@@ -7,6 +7,17 @@ Installing it **disables Windows Search** and blocks SearchHost. Do not run `rs 
 
 ## Search performance on the David-Martel fork
 
+The [ReFS watcher](src/refs/watch.rs) requests 512 KiB per fixed drive to absorb file bursts during
+index updates. That adds 448 KiB of application memory per watcher, plus the Windows queue.
+[Windows fixes the queue size on the first read](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-readdirectorychangesw).
+If opening or arming fails, the watcher retries with a fresh handle and 64 KiB. Other drive types,
+including network and unknown drives, use 64 KiB directly. [Overflow recovery](src/refs/mod.rs)
+still handles larger bursts.
+
+Run `cargo test --locked --bin rs local_watch_retains_a_burst` with a writable local temp directory.
+The test queues 384 creates before draining notifications and checks every name. For live comparisons,
+record overflows, worker CPU time and bytes written over comparable workloads on the same volume.
+
 For offsets below 1,000, [candidate selection](src/search/candidates.rs) keeps at most 1,000 tuples per
 [scan chunk](src/index.rs), counts every eligible match and uses the slot ID to break ties.
 [Pagination](src/search.rs) still ranks the global block by path. Deep pages use the full candidate list.

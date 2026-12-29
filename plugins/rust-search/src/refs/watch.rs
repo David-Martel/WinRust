@@ -5,7 +5,8 @@ use windows_sys::Win32::System::{
     Threading::{CreateEventW, ResetEvent, WaitForSingleObject},
 };
 
-const WATCH_BUF: usize = 64 << 10;
+const COMPAT_BYTES: usize = 64 << 10;
+const LOCAL_BYTES: usize = 512 << 10;
 const WATCH_FILTER: u32 = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,8 +71,16 @@ pub(crate) struct DirWatch {
 unsafe impl Send for DirWatch {}
 
 impl DirWatch {
-    /// Opens `root_wide` (NUL-terminated `\\?\...` path) and arms the first overlapped watch immediately.
-    pub(crate) fn open(root_wide: &[u16]) -> Result<Self, u32> {
+    // Windows fixes the queue capacity on the first read per handle. Retry on a fresh handle.
+    fn open(root_wide: &[u16], drive_type: u32) -> Result<Self, u32> {
+        // Network directory notifications are limited to 64 KiB. Treat unknown drives conservatively.
+        if drive_type != crate::common::DRIVE_FIXED {
+            return Self::open_sized(root_wide, COMPAT_BYTES);
+        }
+        Self::open_sized(root_wide, LOCAL_BYTES).or_else(|_| Self::open_sized(root_wide, COMPAT_BYTES))
+    }
+
+    fn open_sized(root_wide: &[u16], bytes: usize) -> Result<Self, u32> {
         let dir = unsafe {
             CreateFileW(root_wide.as_ptr(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, ptr::null(), OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, ptr::null_mut())
         };
@@ -86,7 +95,7 @@ impl DirWatch {
             dir,
             event,
             ov: Box::new(unsafe { std::mem::zeroed() }),
-            buf: vec![0u64; WATCH_BUF / 8].into_boxed_slice(),
+            buf: vec![0u64; bytes / 8].into_boxed_slice(),
             pending: false,
         };
         w.arm()?;
@@ -95,7 +104,9 @@ impl DirWatch {
 
     pub(crate) fn open_drive(drive: char) -> Result<Self, u32> {
         let root: Vec<u16> = format!("\\\\?\\{drive}:\\").encode_utf16().chain([0]).collect();
-        Self::open(&root)
+        let volume = [drive as u16, b':' as u16, b'\\' as u16, 0];
+        // SAFETY: volume is a NUL-terminated drive root and lives through the call.
+        Self::open(&root, unsafe { GetDriveTypeW(volume.as_ptr()) })
     }
 
     fn arm(&mut self) -> Result<(), u32> {
@@ -199,6 +210,57 @@ mod tests {
         assert!(parse_notify(&odd).is_empty());
     }
 
+    // Protects: edits arriving while the ReFS indexer is busy applying the previous batch.
+    // Detects: a lost or incomplete burst exceeding the old 64 KiB queue.
+    // Needs: a writable local Windows temp directory. Breadcrumb: plugins/rust-search/src/refs/watch.rs.
+    #[test]
+    fn local_watch_retains_a_burst_across_reads() -> io::Result<()> {
+        let dir = env::temp_dir().join(format!("rs-refs-burst-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        let run = || -> io::Result<()> {
+            let mut root: Vec<u16> = "\\\\?\\".encode_utf16().collect();
+            root.extend(dir.as_os_str().encode_wide());
+            root.extend([b'\\' as u16, 0]);
+            let open = |kind| DirWatch::open(&root, kind).map_err(|e| io::Error::from_raw_os_error(e as i32));
+            // Exercise unknown and remote policy on the same fixture without accessing a share.
+            for kind in [0, 4] {
+                if std::mem::size_of_val(&*open(kind)?.buf) != 64 * 1024 {
+                    return Err(io::Error::other("incompatible directory buffer"));
+                }
+            }
+            let mut watch = open(crate::common::DRIVE_FIXED)?;
+            let mut pending = std::collections::BTreeSet::new();
+            // Fill the queue before consuming even the first completion.
+            for i in 0..384 {
+                let name = format!("{i:03}-{}", "a".repeat(96));
+                File::create_new(dir.join(&name))?;
+                pending.insert(name);
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !pending.is_empty() && Instant::now() < deadline {
+                match watch.recv(200) {
+                    WatchEvent::Changes(changes) => {
+                        for change in changes {
+                            if change.action == Action::Added { pending.remove(&change.path); }
+                        }
+                    }
+                    WatchEvent::Overflow => return Err(io::Error::other("burst overflow")),
+                    WatchEvent::Error(e) => return Err(io::Error::from_raw_os_error(e as i32)),
+                    WatchEvent::Timeout => {}
+                }
+            }
+            if !pending.is_empty() { return Err(io::Error::other("missing file events")); }
+            Ok(())
+        };
+        let result = run();
+        for i in 0..384 {
+            let file = dir.join(format!("{i:03}-{}", "a".repeat(96)));
+            if file.try_exists()? { fs::remove_file(file)?; }
+        }
+        fs::remove_dir(dir)?;
+        result
+    }
+
     fn drain_until(watch: &mut DirWatch, idx: &mut Index, tr: &mut RefsTracker, check: impl Fn(&Index) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !check(idx) {
@@ -219,7 +281,7 @@ mod tests {
         root.extend(dir.as_os_str().encode_wide());
         root.extend([b'\\' as u16, 0]);
 
-        let mut watch = DirWatch::open(&root).expect("open watch");
+        let mut watch = DirWatch::open(&root, crate::common::DRIVE_FIXED).expect("open watch");
         let mut idx = walk_root(root, "watch-test", 2).unwrap();
         let mut tr = RefsTracker::from_index(&idx);
 
