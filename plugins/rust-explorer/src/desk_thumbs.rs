@@ -4,7 +4,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 
 use std::{cell::RefCell, collections::HashMap, ffi::c_void, mem::size_of, path::{Path, PathBuf}, ptr, sync::{Arc, Mutex, OnceLock, mpsc::{Sender, channel}}};
-use windows::{core::PCWSTR, Win32::{Foundation::SIZE, System::Com::{COINIT_MULTITHREADED, CoInitializeEx}, UI::{Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY}}}};
+use windows::{core::PCWSTR, Win32::{Foundation::SIZE, System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize}, UI::{Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY}}}};
 use windows_sys::Win32::{Graphics::{Gdi::{BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HGDIOBJ, GetObjectW, SRCCOPY, SelectObject}, GdiPlus::{GdipCreateBitmapFromScan0, GdipDisposeImage, GpBitmap, GpImage}}, UI::WindowsAndMessaging::{GA_ROOT, GetAncestor}};
 use crate::{desk_alpha, desk_icons::PX_PARGB, w, wm};
 
@@ -85,6 +85,11 @@ pub(crate) unsafe fn on_result(list: *mut c_void, res: ThumbResult) {
     if applied { desk_alpha::request_render(list); }
 }
 
+struct ComGuard(bool);
+impl Drop for ComGuard {
+    fn drop(&mut self) { if self.0 { unsafe { CoUninitialize() }; } }
+}
+
 fn loader() -> &'static Sender<Job> {
     static TX: OnceLock<Sender<Job>> = OnceLock::new();
     TX.get_or_init(|| {
@@ -93,7 +98,7 @@ fn loader() -> &'static Sender<Job> {
         for _ in 0..THREADS {
             let rx = rx.clone();
             std::thread::spawn(move || unsafe {
-                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                let _com = ComGuard(CoInitializeEx(None, COINIT_MULTITHREADED).is_ok());
                 loop {
                     let next = rx.lock().map(|r| r.recv());
                     let Ok(Ok(Job { era, px, path, main })) = next else { break };
@@ -109,8 +114,8 @@ fn loader() -> &'static Sender<Job> {
 
 /// The picture of `path`, at most `px` on a side, centered on a transparent `px` x `px` canvas; on a loader thread.
 unsafe fn thumbnail(path: &Path, px: i32) -> Option<Box<[u32]>> {
-    let norm = PathBuf::from(path.to_string_lossy().replace('/', "\\"));
-    let item = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(w(&norm.to_string_lossy()).as_ptr()), None).ok()?;
+    let norm = path.to_string_lossy().replace('/', "\\");
+    let item = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(w(&norm).as_ptr()), None).ok()?;
     // A folder preview may be classified as a composite icon by the shell.
     let flags = if path.is_dir() { SIIGBF_RESIZETOFIT } else { SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY };
     let bmp = item.GetImage(SIZE { cx: px, cy: px }, flags).ok()?;

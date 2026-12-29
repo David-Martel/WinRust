@@ -52,7 +52,7 @@ pub(crate) fn folder_names(folder: &Path) -> Option<Vec<String>> {
     let rd = fs::read_dir(folder).ok()?;
     let mut names = Vec::new();
     for entry in rd { names.push(entry.ok()?.file_name().to_string_lossy().into_owned()); }
-    names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    names.sort_by_cached_key(|s| (s.to_lowercase(), s.clone()));
     Some(names)
 }
 
@@ -252,6 +252,16 @@ mod watch_tests {
         assert!(poll_sheet_folder(&mut sheet));
         assert_eq!(sheet.items, ["e"]);
         assert!(sheet.watch.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn folder_names_sorts_case_insensitively_with_deterministic_tie_break() -> std::io::Result<()> {
+        let owned = OwnedDir::new("sort")?;
+        for name in ["zeta", "Alpha", "beta", "alpha_2"] {
+            fs::write(owned.0.join(name), "")?;
+        }
+        assert_eq!(folder_names(&owned.0), Some(vec!["Alpha".into(), "alpha_2".into(), "beta".into(), "zeta".into()]));
         Ok(())
     }
 }

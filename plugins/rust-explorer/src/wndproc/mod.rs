@@ -156,8 +156,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 if c.dwData == TAB_MOVE_MAGIC {
                     let Some((slot, dir)) = parse_tab_move(&s) else { return 0 };
                     // later: a slow folder must not hold up the sender
-                    PostMessageW(h, WM_TAB_MOVE, Box::into_raw(Box::new((slot, dir))) as usize, 0);
-                    return 1;
+                    return post_tab_move(|raw| PostMessageW(h, WM_TAB_MOVE, raw as usize, 0), slot, dir);
                 }
                 // later: a slow folder must not hold up the sender
                 let _ = wm::TAB.post(h as isize, s);
@@ -293,8 +292,45 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             // offers to shut down; DefWindowProcW would destroy the desktop, wallpaper and icons included (#189)
             WM_CLOSE if desk() => { power::ask(); 0 }
             WM_CLOSE if defer_job_close(h) => 0,
-            WM_DESTROY => { fences::trace("chrome WM_DESTROY (main window destroyed -> quit)"); navigate::zoom::flush_zoom_save(h); ui::smooth_scroll::cancel_all(); wm::NETWORK_NAV.bump(); wm::LISTING.bump(); cancel_dir_sizes(); rowicons::clear_inbox(); listing::pictures::clear_inbox(); listing::pictures::clear_caches(); thumbicons::clear_cache(); if !desk() && GetWindowLongW(h, GWL_STYLE) as u32 & WS_OVERLAPPEDWINDOW != 0 { save_place(h); } clipcue::leave(h); shellwin::revoke(); PostQuitMessage(0); 0 }
+            WM_DESTROY => { fences::trace("chrome WM_DESTROY (main window destroyed -> quit)"); navigate::zoom::flush_zoom_save(h); ui::smooth_scroll::cancel_all(); wm::NETWORK_NAV.bump(); wm::LISTING.bump(); cancel_dir_sizes(); rowicons::clear_inbox(); listing::pictures::clear_inbox(); listing::pictures::clear_caches(); thumbicons::clear_cache(); desk_thumbs::reset(); desk_alpha::clear_label_cache(); if !desk() && GetWindowLongW(h, GWL_STYLE) as u32 & WS_OVERLAPPEDWINDOW != 0 { save_place(h); } clipcue::leave(h); shellwin::revoke(); PostQuitMessage(0); 0 }
             _ => DefWindowProcW(h, m, wp, lp),
         }
+    }
+}
+
+unsafe fn post_tab_move(post: impl FnOnce(*mut (usize, PathBuf)) -> i32, slot: usize, dir: PathBuf) -> isize {
+    let raw = Box::into_raw(Box::new((slot, dir)));
+    if post(raw) == 0 {
+        drop(unsafe { Box::from_raw(raw) });
+        return 0;
+    }
+    1
+}
+
+#[cfg(test)]
+mod tab_move_tests {
+    use super::*;
+
+    #[test]
+    fn post_tab_move_returns_zero_and_reclaims_on_failure() {
+        let mut saw_ptr = std::ptr::null_mut();
+        let rc = unsafe {
+            post_tab_move(|raw| { saw_ptr = raw; 0 }, 3, PathBuf::from(r"C:\Temp"))
+        };
+        assert_eq!(rc, 0);
+        assert!(!saw_ptr.is_null());
+    }
+
+    #[test]
+    fn post_tab_move_returns_one_and_transfers_payload_on_success() {
+        let mut received = None;
+        let rc = unsafe {
+            post_tab_move(|raw| {
+                received = Some(*Box::from_raw(raw));
+                1
+            }, 2, PathBuf::from(r"C:\Docs"))
+        };
+        assert_eq!(rc, 1);
+        assert_eq!(received, Some((2, PathBuf::from(r"C:\Docs"))));
     }
 }
