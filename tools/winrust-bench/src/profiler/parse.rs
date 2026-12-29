@@ -81,15 +81,29 @@ pub fn parse_llvm_cov_summary(stdout: &str) -> (Option<f64>, Option<f64>, Option
 pub fn parse_hyperfine_json(raw: &str) -> Option<HyperfineStats> {
     let v: Value = serde_json::from_str(raw).ok()?;
     let r = v.get("results")?.as_array()?.first()?;
-    let sec_to_ms = |k: &str| r.get(k).and_then(Value::as_f64).filter(|n| n.is_finite() && *n >= 0.0).map(|n| n * 1000.0);
+    let ms = |obj: &Value, key: &str| {
+        let value = obj.get(key)?.as_f64()? * 1000.0;
+        (value.is_finite() && value >= 0.0).then_some(value)
+    };
+    // Hyperfine 1.x stores seconds directly. In 2.x each metric declares its unit.
+    let (wall, user_ms, system_ms) = if let Some(summary) = r.get("summary") {
+        let seconds = |key: &str| {
+            let metric = summary.get(key)?;
+            (metric.get("unit")?.as_str()? == "second").then_some(metric)
+        };
+        let cpu = |key: &str| ms(seconds(key)?, "mean");
+        (seconds("time_wall_clock")?, cpu("time_user"), cpu("time_system"))
+    } else {
+        (r, ms(r, "user"), ms(r, "system"))
+    };
     Some(HyperfineStats {
-        mean_ms: sec_to_ms("mean")?,
-        stddev_ms: sec_to_ms("stddev"),
-        median_ms: sec_to_ms("median")?,
-        min_ms: sec_to_ms("min")?,
-        max_ms: sec_to_ms("max")?,
-        user_ms: sec_to_ms("user"),
-        system_ms: sec_to_ms("system"),
+        mean_ms: ms(wall, "mean")?,
+        stddev_ms: ms(wall, "stddev"),
+        median_ms: ms(wall, "median")?,
+        min_ms: ms(wall, "min")?,
+        max_ms: ms(wall, "max")?,
+        user_ms,
+        system_ms,
     })
 }
 
@@ -137,6 +151,32 @@ mod tests {
         assert_eq!(parse_llvm_cov_summary("not json"), (None, None, None));
         let bad_pct = "{\"data\":[{\"totals\":{\"lines\":{\"percent\":150.0},\"regions\":{\"percent\":-5.0},\"functions\":{\"percent\":99.5}}}]}";
         assert_eq!(parse_llvm_cov_summary(bad_pct), (None, None, Some(99.5)));
+    }
+
+    // Protects: Hyperfine 2 wall time and independent CPU means.
+    // Detects: mixing CPU and wall time, accepting unknown units, or losing wall data.
+    // Needs: a reduced export with distinct user, system and wall samples.
+    // Breadcrumb: tools/winrust-bench/src/profiler/parse.rs.
+    #[test]
+    fn hyperfine_summary_uses_wall_seconds_and_optional_cpu_means() -> Result<(), &'static str> {
+        let raw = r#"{"results":[{"summary":{
+            "time_wall_clock":{"unit":"second","count":3,"mean":0.0236061,"stddev":0.0004,
+                "median":0.0237872,"min":0.0231441,"max":0.023887},
+            "time_user":{"unit":"second","mean":0.015625},
+            "time_system":{"unit":"second","mean":0.005}
+        }}]}"#;
+        let s = parse_hyperfine_json(raw).ok_or("missing summary")?;
+        assert!((s.mean_ms - 23.6061).abs() < 1e-6);
+        assert!((s.median_ms - 23.7872).abs() < 1e-6);
+        assert!((s.min_ms - 23.1441).abs() < 1e-6);
+        assert!((s.max_ms - 23.887).abs() < 1e-6);
+        assert_eq!((s.user_ms, s.system_ms, s.stddev_ms), (Some(15.625), Some(5.0), Some(0.4)));
+        assert!(parse_hyperfine_json(&raw.replacen("second", "minute", 1)).is_none());
+        assert!(parse_hyperfine_json(&raw.replace("0.0236061", "1e307")).is_none());
+        let partial = raw.replace("time_user", "unavailable").replace("0.005", "-1");
+        let s = parse_hyperfine_json(&partial).ok_or("lost wall time")?;
+        assert_eq!((s.user_ms, s.system_ms), (None, None));
+        Ok(())
     }
 
     // Protects hyperfine JSON export parsing and seconds-to-milliseconds conversion.
