@@ -20,6 +20,10 @@ function Test-WinRustCapacity($Sample, $Expected, $Minimum) {
 function Get-WinRustLoad {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
+    # A partial sample can only veto. Check again after setup in case another build started.
+    $builders = 'cargo','rustc','cl','clang-cl','link','msbuild','cmake','ninja','Runner.Worker'
+    $busy = @(Get-Process -Name $builders -ErrorAction SilentlyContinue).Count
+    if ($busy) { return @{ Hostname = [Environment]::MachineName; Busy = $busy } }
     Import-Module CargoTools -MinimumVersion 0.9.2
     $machine = Get-MachineConfig
     $queue = Join-Path $machine.CacheRoot 'cargo-queue/tickets'
@@ -36,7 +40,7 @@ function Get-WinRustLoad {
         Commit = [int][math]::Floor($os.FreeVirtualMemory / 1MB)
         Disk = [int][math]::Floor(($disk | Measure-Object -Minimum).Minimum / 1GB)
         Tickets = @(Get-ChildItem -LiteralPath $queue -File -Force).Count
-        Busy = @(Get-Process -Name cargo,rustc,cl,clang-cl,link,msbuild,cmake,ninja,Runner.Worker -ErrorAction SilentlyContinue).Count
+        Busy = @(Get-Process -Name $builders -ErrorAction SilentlyContinue).Count
     }
 }
 

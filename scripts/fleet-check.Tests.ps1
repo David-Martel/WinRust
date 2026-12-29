@@ -7,6 +7,20 @@ BeforeAll {
 }
 
 Describe 'WinRust package check placement' {
+    # Protects busy hosts from setup cost. Detects premature imports or admission on a partial sample.
+    # Needs mocked processes and module loading. Breadcrumb: scripts/fleet-check.ps1 Get-WinRustLoad.
+    It 'rejects a busy host before setup and still requires setup on a quiet host' {
+        Mock Import-Module { throw 'full probe required' } -ParameterFilter { $Name -contains 'CargoTools' }
+        Mock Get-Process { 'runner' } -ParameterFilter { $Name -contains 'Runner.Worker' }
+        $sample = Get-WinRustLoad
+        $sample.Busy | Should -Be 1
+        $sample.Hostname | Should -Be ([Environment]::MachineName)
+        Test-WinRustCapacity $sample $sample.Hostname 10 | Should -BeFalse
+        Should -Invoke Import-Module -Times 0 -Exactly -ParameterFilter { $Name -contains 'CargoTools' }
+        Mock Get-Process {} -ParameterFilter { $Name -contains 'Runner.Worker' }
+        { Get-WinRustLoad } | Should -Throw '*full probe required*'
+    }
+
     # Protects interactive workers. Detects unsafe admission or a gate that always rejects.
     # Needs only PowerShell. Breadcrumb: scripts/fleet-check.ps1 Test-WinRustCapacity.
     It 'requires matching identity, complete counters and room for the configured reserve' {
