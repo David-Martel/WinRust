@@ -91,6 +91,11 @@ Opt-in profiler modes (`--profile <mode>`, artifacts saved under `--profile-dir`
 | `flamegraph` | `cargo flamegraph --output <run_dir>/<case>.svg` | SVG flamegraph path & size for `SELF` or prebuilt `target_kind: "test"` targets with exact `cwd` and `-- <argv>` (`UNSUPPORTED` for prebuilt `bin` unit-test harnesses, raw commands, or missing/ETW-blocked tools) |
 | `wpr-cpu` | `wpr -start CPU` / `-stop <run_dir>/<case>.etl` | Opt-in serialized ETW CPU trace with unique instance name requiring start, target exit/expectations, stop, and non-empty ETL (`UNSUPPORTED` when unelevated; cancels and surfaces cleanup errors on failure) |
 
+The [Hyperfine parser](../../tools/winrust-bench/src/profiler/parse.rs) reads flat seconds from 1.x and
+`summary.time_wall_clock` from 2.x. It converts seconds to milliseconds and keeps user and system
+CPU means separate. Missing CPU measurements stay unavailable. An unknown wall unit or overflow
+invalidates the profile. Run `cargo test --locked -p winrust-bench hyperfine` to check both formats.
+
 Every profiler invocation writes into a unique per-run subdirectory (`<profile_dir>/<case>-run-<ts>-<pid>-<seq>`). Prior traces, `.syms.json` sidecars, and timing reports are never deleted; cross-run pruning is intentionally disabled pending explicit ownership markers.
 
 `doctor` also probes `sccache --show-stats --stats-format json` (`metadata.sccache_stats`, including computed `hit_rate_pct` rounded to 1 decimal) and reports expanded tool availability (`cargo-flamegraph`, `cargo-audit`, `cargo-deny`, `cargo-asm`, `cargo-machete`, `cargo-geiger`, `cargo-udeps`, `cargo-semver-checks`, `xperf`). When `dhat:` allocation summary lines appear in test output, `result.heap_stats` captures `total_bytes`, `total_blocks`, `tgmax_bytes`, and `tend_bytes`.
