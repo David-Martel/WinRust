@@ -82,7 +82,7 @@ pub fn search(query: &Query, alive: impl Fn() -> bool + Sync, found: impl Fn(&[S
         return None;
     }
     let files: Vec<&str> = lines.filter(|p| !search::hidden(&rules, p)).collect();
-    let files = newest_first(&files, &alive);
+    let files = newest_first(&files, Some(drive), &alive);
     if !alive() {
         return Some(vec![]); // typed past: do not load the cache for nothing
     }
@@ -106,9 +106,9 @@ struct File<'a> {
 }
 
 /// The files worth reading (there, not huge, not only in the cloud), most recently changed first.
-fn newest_first<'a>(paths: &[&'a str], alive: &(impl Fn() -> bool + Sync)) -> Vec<File<'a>> {
+fn newest_first<'a>(paths: &[&'a str], drive: Option<char>, alive: &(impl Fn() -> bool + Sync)) -> Vec<File<'a>> {
     let (next, out) = (AtomicUsize::new(0), Mutex::new(Vec::with_capacity(paths.len())));
-    each_thread(|| {
+    each_thread(drive, || {
         let mut local = Vec::new();
         while alive() {
             let Some(&path) = paths.get(next.fetch_add(1, Relaxed)) else { break };
@@ -127,9 +127,12 @@ fn newest_first<'a>(paths: &[&'a str], alive: &(impl Fn() -> bool + Sync)) -> Ve
     out
 }
 
-fn each_thread(f: impl Fn() + Sync) {
-    // more threads than cores: they mostly wait for the disk
-    let threads = std::thread::available_parallelism().map_or(4, |n| n.get() * 2).min(32);
+fn each_thread(drive: Option<char>, f: impl Fn() + Sync) {
+    let cpus = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let threads = match drive {
+        Some(letter) => crate::storage::cached_volume_profile(letter).media.recommended_workers(cpus),
+        None => (cpus * 2).min(32),
+    };
     std::thread::scope(|s| {
         for _ in 0..threads {
             s.spawn(&f);
@@ -139,29 +142,36 @@ fn each_thread(f: impl Fn() + Sync) {
 
 /// A file the cache rules out is not even opened.
 fn grep(files: &[File], phrase: &str, cache: &Mutex<Cache>, alive: impl Fn() -> bool + Sync, found: impl Fn(&[String]) + Sync) -> Vec<String> {
+    let drive = files.first().and_then(|f| crate::storage::drive_letter_for_path(std::path::Path::new(f.path)));
     let (next, hit_count) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let ordered = Mutex::new((0, vec![None; files.len()], Vec::new()));
-    each_thread(|| {
+    let publish = Mutex::new(0usize);
+    each_thread(drive, || {
         while alive() && hit_count.load(Relaxed) < LIMIT {
             let i = next.fetch_add(1, Relaxed);
             let Some(f) = files.get(i) else { break };
             let matched = file_matches(f, phrase, cache);
-            // Indices are assigned in order. After LIMIT matches, no unassigned file
-            // can rank ahead of all of them, but earlier reads must still finish.
-            if matched {
-                hit_count.fetch_add(1, Relaxed);
-            }
-            let mut state = ordered.lock().unwrap_or_else(|e| e.into_inner());
-            let (cursor, completed, hits) = &mut *state;
-            completed[i] = Some(matched);
-            // Publish only the contiguous completed prefix, regardless of read order.
-            while hits.len() < LIMIT {
-                let Some(Some(matched)) = completed.get(*cursor) else { break };
-                if *matched {
-                    hits.push(files[*cursor].path.to_string());
-                    found(hits);
+            if matched { hit_count.fetch_add(1, Relaxed); }
+            let snapshot = {
+                let mut state = ordered.lock().unwrap_or_else(|e| e.into_inner());
+                let (cursor, completed, hits) = &mut *state;
+                completed[i] = Some(matched);
+                let before = hits.len();
+                while hits.len() < LIMIT {
+                    let Some(Some(m)) = completed.get(*cursor) else { break };
+                    if *m { hits.push(files[*cursor].path.to_string()); }
+                    *cursor += 1;
                 }
-                *cursor += 1;
+                (hits.len() > before).then(|| hits.clone())
+            };
+            if let Some(s) = snapshot {
+                let mut pub_len = publish.lock().unwrap_or_else(|e| e.into_inner());
+                if *pub_len < s.len() {
+                    for end in (*pub_len + 1)..=s.len() {
+                        found(&s[..end]);
+                    }
+                    *pub_len = s.len();
+                }
             }
         }
     });
@@ -209,12 +219,12 @@ mod tests {
 
     /// Re-probes after the non-USN racy window when the volume has no active USN journal.
     fn probe_settled<'a>(paths: &[&'a str]) -> Vec<File<'a>> {
-        let files = newest_first(paths, &|| true);
+        let files = newest_first(paths, None, &|| true);
         if files.iter().all(|f| f.stamp.is_some()) {
             return files;
         }
         std::thread::sleep(Duration::from_millis(70));
-        newest_first(paths, &|| true)
+        newest_first(paths, None, &|| true)
     }
 
     #[test]
@@ -271,7 +281,7 @@ mod tests {
             path.to_str().unwrap().to_owned()
         }).collect();
         let reversed: Vec<_> = paths.iter().rev().map(String::as_str).collect();
-        let files = newest_first(&reversed, &|| true);
+        let files = newest_first(&reversed, None, &|| true);
         let sorted: Vec<_> = files.iter().map(|f| f.path).collect();
         let cache = Mutex::new(Cache::default());
         let mut runs = Vec::new();
@@ -335,7 +345,7 @@ mod tests {
         let path = dir.join("inline.xlsx");
         fs::write(&path, book.finish().unwrap().into_inner()).unwrap();
         let name = path.to_str().unwrap();
-        let files = newest_first(&[name], &|| true);
+        let files = newest_first(&[name], None, &|| true);
         let cache = Mutex::new(Cache::default());
         let mut results = Vec::new();
         for _ in 0..2 {
@@ -359,11 +369,11 @@ mod tests {
             let path = dir.join(format!("a.{ext}"));
             fs::File::create(&path).unwrap().set_len(MAX_SIZE + 1).unwrap();
             if exts.split(',').any(|e| e == ext) { listed.push(ext); }
-            if newest_first(&[path.to_str().unwrap()], &|| true).len() == 1 { large.push(ext); }
+            if newest_first(&[path.to_str().unwrap()], None, &|| true).len() == 1 { large.push(ext); }
         }
         let text = dir.join("a.log");
         fs::File::create(&text).unwrap().set_len(MAX_SIZE + 1).unwrap();
-        let log = newest_first(&[text.to_str().unwrap()], &|| true).len();
+        let log = newest_first(&[text.to_str().unwrap()], None, &|| true).len();
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!((listed, large, log), (office.to_vec(), office.to_vec(), 0));
         assert!(exts.split(',').any(|e| e == "rtf"));
@@ -465,7 +475,7 @@ mod tests {
         assert_eq!(new_meta.len(), orig_meta.len());
         assert_eq!(new_meta.last_write_time(), orig_meta.last_write_time());
 
-        let after = newest_first(&[report_str], &|| true);
+        let after = newest_first(&[report_str], None, &|| true);
         assert_eq!(after.len(), 1);
         assert_eq!(grep(&after, "needle", &cache, || true, |_| ()), [report_str]);
 

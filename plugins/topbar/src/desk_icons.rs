@@ -150,6 +150,10 @@ enum Owner { Explorer(u32), Other, Unknown }
 
 /// Checks whether the process owning `hwnd` is explorer.exe (WinRust's own desktop draws its icons itself and already
 /// knows the work area).
+fn is_explorer_image(path: &str) -> bool {
+    path.to_lowercase().ends_with(r"\explorer.exe")
+}
+
 unsafe fn owner_of(hwnd: HWND) -> Owner {
     let mut pid = 0u32;
     GetWindowThreadProcessId(hwnd, &mut pid);
@@ -160,7 +164,7 @@ unsafe fn owner_of(hwnd: HWND) -> Owner {
     let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut n) != 0;
     CloseHandle(h);
     if !ok { return Owner::Unknown; }
-    if String::from_utf16_lossy(&buf[..n as usize]).to_lowercase().ends_with("explorer.exe") { Owner::Explorer(pid) } else { Owner::Other }
+    if is_explorer_image(&String::from_utf16_lossy(&buf[..n as usize])) { Owner::Explorer(pid) } else { Owner::Other }
 }
 
 /// The work area the desktop icon list should have: the one the bar reserves while a fixed bar stands on the top
@@ -412,5 +416,13 @@ mod tests {
         assert_eq!(s.enqueue(top), Some(top));
         s.spawn_failed();
         assert_eq!(s.enqueue(top), Some(top));
+    }
+
+    #[test]
+    fn is_explorer_image_requires_path_separator() {
+        assert!(is_explorer_image(r"C:\Windows\explorer.exe"));
+        assert!(is_explorer_image(r"C:\Windows\EXPLORER.EXE"));
+        assert!(!is_explorer_image(r"C:\temp\myexplorer.exe"));
+        assert!(!is_explorer_image("explorer.exe"));
     }
 }

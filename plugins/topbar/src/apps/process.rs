@@ -68,14 +68,16 @@ unsafe fn app_processes(wins: &[HWND]) -> (Vec<bool>, Vec<u32>) {
     // every process: (id, parent id)
     let mut all: Vec<(u32, u32)> = vec![];
     let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    let mut e: PROCESSENTRY32W = zeroed();
-    e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-    let mut ok = Process32FirstW(snap, &mut e) != 0;
-    while ok {
-        all.push((e.th32ProcessID, e.th32ParentProcessID));
-        ok = Process32NextW(snap, &mut e) != 0;
+    if snap != INVALID_HANDLE_VALUE && !snap.is_null() {
+        let mut e: PROCESSENTRY32W = zeroed();
+        e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(snap, &mut e) != 0;
+        while ok {
+            all.push((e.th32ProcessID, e.th32ParentProcessID));
+            ok = Process32NextW(snap, &mut e) != 0;
+        }
+        CloseHandle(snap);
     }
-    CloseHandle(snap);
     let mut shell_pid = 0u32;
     let shell_hwnd = GetShellWindow();
     if !shell_hwnd.is_null() {
