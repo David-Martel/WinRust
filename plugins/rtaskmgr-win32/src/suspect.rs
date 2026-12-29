@@ -274,23 +274,24 @@ struct SigEntry {
     stamp: Option<FileStamp>,
     checked_at: Option<Instant>,
     in_flight: bool,
+    token: u64,
 }
 
 struct SigJob {
     path: String,
-    epoch: u64,
+    token: u64,
     prev_stamp: Option<FileStamp>,
 }
 
 struct SigCacheState {
     map: HashMap<String, SigEntry>,
     order: VecDeque<String>,
-    epoch: u64,
+    next_token: u64,
 }
 
 impl SigCacheState {
     fn new() -> Self {
-        Self { map: HashMap::new(), order: VecDeque::new(), epoch: 0 }
+        Self { map: HashMap::new(), order: VecDeque::new(), next_token: 1 }
     }
 
     fn request(&mut self, path: &str, now: Instant, cap: usize) -> (Sig, Option<SigJob>) {
@@ -298,7 +299,7 @@ impl SigCacheState {
             let stale = entry.checked_at.is_some_and(|t| now.duration_since(t) >= SIG_RECHECK_AFTER);
             let job = if stale && !entry.in_flight {
                 entry.in_flight = true;
-                Some(SigJob { path: path.to_string(), epoch: self.epoch, prev_stamp: entry.stamp })
+                Some(SigJob { path: path.to_string(), token: entry.token, prev_stamp: entry.stamp })
             } else {
                 None
             };
@@ -306,23 +307,24 @@ impl SigCacheState {
         }
         while self.map.len() >= cap {
             let Some(oldest) = self.order.pop_front() else { break };
-            if self.map.remove(&oldest).is_some() {
-                self.epoch = self.epoch.wrapping_add(1);
-            }
+            self.map.remove(&oldest);
         }
+        let token = self.next_token;
+        self.next_token = self.next_token.wrapping_add(1).max(1);
         let key = path.to_string();
         self.order.push_back(key.clone());
-        self.map.insert(key.clone(), SigEntry { sig: Sig::Unknown, stamp: None, checked_at: None, in_flight: true });
-        (Sig::Unknown, Some(SigJob { path: key, epoch: self.epoch, prev_stamp: None }))
+        self.map.insert(key.clone(), SigEntry { sig: Sig::Unknown, stamp: None, checked_at: None, in_flight: true, token });
+        (Sig::Unknown, Some(SigJob { path: key, token, prev_stamp: None }))
     }
 
-    #[cfg(test)]
-    fn complete(&mut self, job_epoch: u64, path: &str, sig: Sig, stamp: Option<FileStamp>, now: Instant) -> bool {
-        if self.epoch != job_epoch {
+    fn complete(&mut self, job_token: u64, path: &str, verified: Option<Sig>, stamp: Option<FileStamp>, now: Instant) -> bool {
+        let Some(entry) = self.map.get_mut(path) else { return false };
+        if entry.token != job_token {
             return false;
         }
-        let Some(entry) = self.map.get_mut(path) else { return false };
-        entry.sig = sig;
+        if let Some(sig) = verified {
+            entry.sig = sig;
+        }
         entry.stamp = stamp;
         entry.checked_at = Some(now);
         entry.in_flight = false;
@@ -351,20 +353,10 @@ impl SigCache {
         let st = state.clone();
         std::thread::spawn(move || {
             for job in rx {
-                let (job_epoch, path) = (job.epoch, job.path.clone());
+                let (job_token, path) = (job.token, job.path.clone());
                 let (stamp, verified) = run_sig_job(job, file_stamp, verify);
                 let now = Instant::now();
-                let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
-                if g.epoch == job_epoch {
-                    if let Some(entry) = g.map.get_mut(&path) {
-                        if let Some(sig) = verified {
-                            entry.sig = sig;
-                        }
-                        entry.stamp = stamp;
-                        entry.checked_at = Some(now);
-                        entry.in_flight = false;
-                    }
-                }
+                st.lock().unwrap_or_else(|e| e.into_inner()).complete(job_token, &path, verified, stamp, now);
             }
         });
         Self { state, tx }
@@ -403,34 +395,49 @@ mod tests {
     }
 
     #[test]
-    fn sig_cache_fifo_eviction_rejects_stale_worker_and_rechecks_metadata() {
+    fn sig_cache_fifo_eviction_preserves_retained_jobs_and_rejects_stale_tokens() {
         let t0 = Instant::now();
         let mut st = SigCacheState::new();
         let (s1, j1) = st.request("a.exe", t0, 2);
         let j1 = j1.unwrap();
         assert_eq!(s1, Sig::Unknown);
-        assert!(st.complete(j1.epoch, "a.exe", Sig::Signed, Some((10, 100)), t0));
+        assert!(st.complete(j1.token, "a.exe", Some(Sig::Signed), Some((10, 100)), t0));
 
+        // Keep j2 in-flight while inserting "c.exe" triggers FIFO eviction of "a.exe".
         let (_, j2) = st.request("b.exe", t0, 2);
         let j2 = j2.unwrap();
-        assert!(st.complete(j2.epoch, "b.exe", Sig::Unsigned, Some((20, 200)), t0));
-
-        // Third entry FIFO-evicts "a.exe" and bumps epoch, so stale completion for j1 is rejected.
         let (_, j3) = st.request("c.exe", t0, 2);
         assert!(j3.is_some());
         assert!(!st.map.contains_key("a.exe") && st.map.contains_key("b.exe") && st.map.contains_key("c.exe"));
-        assert!(!st.complete(j1.epoch, "a.exe", Sig::Signed, Some((10, 100)), t0));
-        assert!(!st.map.contains_key("a.exe"));
+
+        // Unrelated eviction must NOT drop retained in-flight job j2 for "b.exe".
+        assert!(st.complete(j2.token, "b.exe", Some(Sig::Unsigned), Some((20, 200)), t0));
+        assert_eq!(st.map["b.exe"].sig, Sig::Unsigned);
+        assert!(!st.map["b.exe"].in_flight);
+
+        // Stale completion for evicted "a.exe" is rejected while absent AND after re-insertion.
+        assert!(!st.complete(j1.token, "a.exe", Some(Sig::Signed), Some((10, 100)), t0));
+        let (_, j4) = st.request("a.exe", t0, 2);
+        let j4 = j4.unwrap();
+        assert_ne!(j4.token, j1.token);
+        assert!(!st.complete(j1.token, "a.exe", Some(Sig::Invalid), Some((99, 999)), t0));
+        assert_eq!(st.map["a.exe"].sig, Sig::Unknown);
+        assert!(st.map["a.exe"].in_flight);
 
         // After SIG_RECHECK_AFTER, unchanged metadata skips verify while changed metadata re-verifies.
         let t1 = t0 + SIG_RECHECK_AFTER;
-        let (hit, recheck) = st.request("b.exe", t1, 2);
-        assert_eq!(hit, Sig::Unsigned);
+        let (hit, recheck) = st.request("c.exe", t1, 2);
+        assert_eq!(hit, Sig::Unknown);
+        assert!(recheck.is_none(), "in-flight entry must not queue duplicate recheck");
+        assert!(st.complete(j3.unwrap().token, "c.exe", Some(Sig::Unsigned), Some((20, 200)), t0));
+
+        let (hit2, recheck) = st.request("c.exe", t1, 2);
+        assert_eq!(hit2, Sig::Unsigned);
         let recheck = recheck.unwrap();
         let (same_stamp, same_ver) = run_sig_job(recheck, |_| Some((20, 200)), |_| panic!("must skip verify when stamp matches"));
         assert_eq!((same_stamp, same_ver), (Some((20, 200)), None));
 
-        let recheck2 = SigJob { path: "b.exe".into(), epoch: st.epoch, prev_stamp: Some((20, 200)) };
+        let recheck2 = SigJob { path: "c.exe".into(), token: st.map["c.exe"].token, prev_stamp: Some((20, 200)) };
         let (new_stamp, new_ver) = run_sig_job(recheck2, |_| Some((21, 205)), |_| Sig::Microsoft);
         assert_eq!((new_stamp, new_ver), (Some((21, 205)), Some(Sig::Microsoft)));
     }
