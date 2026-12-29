@@ -10,7 +10,8 @@ if ($env:CARGO_TARGET_DIR -or $env:CARGO_BUILD_TARGET_DIR -or $env:CARGO_BUILD_T
 function Build([string]$dir, [string[]]$a) {
     Push-Location $dir
     try {
-        cargo build --release --locked --message-format=json-render-diagnostics @a | ForEach-Object {
+        # A Cargo home can also redirect build.target-dir without setting either environment variable.
+        cargo build --release --locked --target-dir (Join-Path $dir 'target') --message-format=json-render-diagnostics @a | ForEach-Object {
             $message = $_ | ConvertFrom-Json
             if ($message.reason -eq 'compiler-artifact' -and $message.executable) {
                 [IO.Path]::GetFullPath($message.executable)
