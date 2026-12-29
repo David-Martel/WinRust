@@ -151,7 +151,7 @@ mod paths;
 mod quarantine;
 mod system;
 use own_bin::own_bin;
-use paths::{idle, in_profile, linked, on_drive, quiet_for, size_of, subdirs};
+use paths::{idle, in_profile, linked, mft_dir_size, on_drive, quiet_for, size_of, subdirs};
 use system::{free_space, measure, records_access, system_items, system_tool};
 
 pub use quarantine::{purge, quarantined, restore};
@@ -161,11 +161,16 @@ use quarantine::{quarantine, remove};
 #[cfg(test)]
 use quarantine::{parse, save};
 
-fn filter_items(items: &mut Vec<Item>, drive: char) {
+fn filter_items(items: &mut Vec<Item>, recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char) {
     items.retain_mut(|i| {
         i.paths.retain(|p| on_drive(p, drive) && p.exists() && !linked(p));
         if i.paths.is_empty() { return false; }
-        if i.bytes == 0 { i.bytes = i.paths.iter().map(|p| measure(i.how, p)).sum(); }
+        if i.bytes == 0 {
+            i.bytes = i.paths.iter().map(|p| match i.how {
+                How::Wipe | How::Remove | How::Quarantine => mft_dir_size(recs, tot, drive, p).unwrap_or_else(|| measure(i.how, p)),
+                _ => measure(i.how, p),
+            }).sum();
+        }
         i.how == How::Components || i.bytes >= 1 << 20 // crumbs (an "empty" recycle bin is 987 bytes) are noise
     });
 }
@@ -193,7 +198,7 @@ pub fn clean(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char, app
     items.extend(big_old(recs, tot, drive, &skip));
     items.extend(system_items(drive));
     }
-    filter_items(&mut items, drive);
+    filter_items(&mut items, recs, tot, drive);
     items.sort_by_key(|i| (i.risk as u8, Reverse(i.bytes)));
 
     let c = vt();
@@ -290,11 +295,12 @@ mod tests {
             Item { risk: Risk::Ask, how: How::Components, label: "winsxs".into(), note: "", paths: vec![winsxs.clone()], bytes: 0, min_age: Duration::ZERO },
             Item { risk: Risk::Rebuild, how: How::Remove, label: "target".into(), note: "", paths: vec![cache.clone()], bytes: 2 << 20, min_age: Duration::ZERO },
         ];
+        let (empty_recs, empty_tot) = (HashMap::new(), HashMap::new());
         let mut on_other = make();
-        filter_items(&mut on_other, other);
+        filter_items(&mut on_other, &empty_recs, &empty_tot, other);
         assert!(on_other.is_empty(), "items from {drive}: must not survive when cleaning {other}:");
         let mut on_same = make();
-        filter_items(&mut on_same, drive);
+        filter_items(&mut on_same, &empty_recs, &empty_tot, drive);
         assert_eq!(on_same.len(), 3);
         assert_eq!(on_same[0].paths, vec![cache.clone()]);
         assert_eq!(on_same[0].bytes, 1 << 20);
