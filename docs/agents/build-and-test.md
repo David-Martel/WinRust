@@ -34,7 +34,10 @@ workspace and search checks below for full validation. CI and Git Guard keep the
 
 The first matching idle worker needs CPU load at most 50%, its configured available RAM,
 two more GiB than that in commit headroom and 10 GiB free on both user and cache volumes.
-Missing counters, build processes and queue tickets block placement. The worker checks again
+Missing counters, build processes and queue tickets block placement. A worker already building
+or running an Actions job returns only its hostname and busy count to avoid loading CargoTools
+for a rejection. An idle worker still measures all counters and checks the process list again
+after setup. The worker checks again
 under an exclusive user lock before each phase. It limits Cargo, CMake and tests to two jobs,
 uses one CargoTools slot and builds offline. Provision missing locked crates separately.
 A busy pool returns a failure without a local compile. A transfer, admission or build error
