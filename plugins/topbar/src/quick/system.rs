@@ -81,9 +81,10 @@ pub(super) fn find_exes(names: impl IntoIterator<Item = impl AsRef<[u16]>>, exes
 
 /// Which of these programs run, by exe name, from one process snapshot (see `find_exes`).
 pub(super) fn running_of(exes: &[&str]) -> u32 {
-    use windows_sys::Win32::{Foundation::CloseHandle, System::Diagnostics::ToolHelp::*};
+    use windows_sys::Win32::{Foundation::{CloseHandle, INVALID_HANDLE_VALUE}, System::Diagnostics::ToolHelp::*};
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE || snap.is_null() { return 0; }
         let mut e: PROCESSENTRY32W = std::mem::zeroed();
         e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
         let mut ok = Process32FirstW(snap, &mut e) != 0;

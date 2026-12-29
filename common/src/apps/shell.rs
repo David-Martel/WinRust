@@ -143,13 +143,13 @@ fn shortcut_file(lnk: &str) -> Option<String> {
 }
 
 /// The Start Menu shortcuts [`load`] left out, lower case: the file search still finds them.
-static GONE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static GONE: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
 
 /// Takes the shortcuts of uninstalled programs out of the rows the file search `found`.
 pub fn drop_gone(found: &mut Vec<String>) {
-    let gone = GONE.lock().unwrap();
-    if !gone.is_empty() {
-        found.retain(|p| !gone.contains(&p.to_lowercase()));
+    let gone = GONE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(set) = gone.as_ref().filter(|s| !s.is_empty()) {
+        found.retain(|p| !set.contains(&p.to_lowercase()));
     }
 }
 
@@ -160,7 +160,7 @@ pub fn load() -> Vec<App> {
         let _com = Apartment::new();
         start_menu_shortcuts().into_iter().partition(|p| shortcut_file(p).is_some_and(|f| super::is_gone(&f)))
     };
-    *GONE.lock().unwrap() = gone.iter().map(|p| p.to_lowercase()).collect();
+    *GONE.lock().unwrap_or_else(|e| e.into_inner()) = Some(gone.iter().map(|p| p.to_lowercase()).collect());
     super::join(shortcuts, apps_folder().into_iter().filter(|(_, id)| !program_path(id).is_some_and(|f| super::is_gone(&f))))
 }
 
@@ -200,4 +200,18 @@ pub fn refresh_if_older(age: Duration) {
 /// The display name of the app search row `row`, from the apps read last.
 pub fn name_of(row: &str) -> Option<String> {
     CACHE.lock().unwrap().as_ref()?.1.iter().find(|a| a.row.eq_ignore_ascii_case(row)).map(|a| a.name.clone())
+}
+
+#[cfg(test)]
+mod gone_tests {
+    use super::*;
+
+    #[test]
+    fn drop_gone_removes_case_insensitive_matches() {
+        *GONE.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::collections::HashSet::from([r"c:\apps\dead.lnk".into()]));
+        let mut found = vec![r"C:\Apps\DEAD.lnk".into(), r"C:\Apps\Live.lnk".into()];
+        drop_gone(&mut found);
+        assert_eq!(found, vec![r"C:\Apps\Live.lnk"]);
+        *GONE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
 }
