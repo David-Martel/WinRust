@@ -13,7 +13,16 @@ pub(crate) fn is_cloud_placeholder(attrs: u32) -> bool {
     attrs & (FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS) != 0
 }
 
-/// Bounded TCP preflight so offline SMB/SFTP hosts fail fast instead of stalling WNet/UI workers.
+/// True when a UNC host should be preflighted on TCP/445 before `IPC$`/`NetShareEnum`.
+/// Excludes WebDAV (`server@SSL`, `server@port`) and non-SMB redirectors (`wsl.localhost`, `wsl$`, `sshfs*`).
+pub(crate) fn is_smb_preflight_target(host: &str) -> bool {
+    let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if trimmed.is_empty() || trimmed.contains('@') { return false; }
+    let lower = trimmed.to_ascii_lowercase();
+    !(lower == "wsl.localhost" || lower == "wsl$" || lower == "sshfs" || lower.starts_with("sshfs."))
+}
+
+/// Bounded TCP preflight so offline SMB hosts fail fast instead of stalling WNet/UI workers.
 pub(crate) fn probe_tcp_reachable(host: &str, port: u16, timeout_ms: u64) -> bool {
     let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
     if trimmed.is_empty() { return false; }
@@ -39,6 +48,19 @@ mod tests {
         assert!(is_cloud_placeholder(FILE_ATTRIBUTE_OFFLINE));
         assert!(is_cloud_placeholder(FILE_ATTRIBUTE_RECALL_ON_OPEN));
         assert!(is_cloud_placeholder(FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS));
+    }
+
+    #[test]
+    fn smb_preflight_skips_webdav_and_non_smb_hosts() {
+        assert!(is_smb_preflight_target("fileserver.example"));
+        assert!(is_smb_preflight_target("192.0.2.10"));
+        assert!(is_smb_preflight_target("[2001:db8::1]"));
+        assert!(!is_smb_preflight_target(""));
+        assert!(!is_smb_preflight_target("server@SSL"));
+        assert!(!is_smb_preflight_target("server@8080"));
+        assert!(!is_smb_preflight_target("wsl.localhost"));
+        assert!(!is_smb_preflight_target("wsl$"));
+        assert!(!is_smb_preflight_target("sshfs.r"));
     }
 
     #[test]
