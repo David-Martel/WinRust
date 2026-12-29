@@ -76,12 +76,6 @@ pub(crate) fn shares_of_cached(server: &str) -> Option<Vec<String>> {
 /// Connects to `\\server` (IPC$, which asks for a login when the server wants one) and lists its shares.
 /// Blocks while the server answers and the login box is open: call it on a thread of its own.
 pub(crate) fn net_list_shares(h: HWND, server: &str) -> std::io::Result<()> {
-    use windows_sys::Win32::Foundation::ERROR_BAD_NETPATH;
-    if super::providers::is_smb_preflight_target(server)
-        && !super::providers::probe_tcp_reachable(server, 445, super::providers::SMB_PREFLIGHT_MS)
-    {
-        return Err(net_error(ERROR_BAD_NETPATH));
-    }
     use windows_sys::Win32::NetworkManagement::WNet::{CONNECT_INTERACTIVE, CONNECT_TEMPORARY, NETRESOURCEW, RESOURCETYPE_ANY, WNetAddConnection3W};
     let mut name = w(&format!(r"\\{server}\IPC$"));
     let mut rn: NETRESOURCEW = unsafe { std::mem::zeroed() };
