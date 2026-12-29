@@ -227,13 +227,24 @@ fn hit_at(x: i32, y: i32) -> Option<Hit> {
     hits().into_iter().rev().find(|((l, t, r, b), h)| x >= *l && x < *r && y >= *t && y < *b && (in_grid || !matches!(h, Hit::Card(_) | Hit::Button(_)))).map(|(_, h)| h)
 }
 
+/// Posts a boxed payload via `PostMessageW`, reclaiming it if delivery fails (e.g. window already destroyed).
+pub(super) unsafe fn post_box<T>(h: HWND, msg: u32, val: T) -> bool {
+    let raw = Box::into_raw(Box::new(val));
+    if unsafe { PostMessageW(h, msg, 0, raw as isize) } == 0 {
+        // SAFETY: `PostMessageW` failed so no receiver owns `raw`; reclaim it here.
+        unsafe { drop(Box::from_raw(raw)); }
+        return false;
+    }
+    true
+}
+
 unsafe fn load(h: HWND) {
     ss(|s| s.list = None);
     InvalidateRect(h, null(), 0);
     let hw = h as isize;
     std::thread::spawn(move || {
         let l = winrust_common::mods::store_apps_catalog();
-        unsafe { PostMessageW(hw as HWND, WM_APPS_DATA, 0, Box::into_raw(Box::new(l)) as isize) };
+        unsafe { let _ = post_box(hw as HWND, WM_APPS_DATA, l); }
     });
 }
 
@@ -270,3 +281,28 @@ use paint::paint;
 
 #[path = "apps_win/actions.rs"]
 mod actions;
+
+#[cfg(test)]
+mod post_box_tests {
+    use super::*;
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+
+    struct DropFlag(Arc<AtomicBool>);
+    impl Drop for DropFlag {
+        fn drop(&mut self) { self.0.store(true, Ordering::SeqCst); }
+    }
+
+    #[test]
+    fn post_box_reclaims_payload_when_post_message_fails() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow;
+        let static_cls: [u16; 7] = [b'S' as u16, b'T' as u16, b'A' as u16, b'T' as u16, b'I' as u16, b'C' as u16, 0];
+        let empty: [u16; 1] = [0];
+        let dead = unsafe { CreateWindowExW(0, static_cls.as_ptr(), empty.as_ptr(), 0, 0, 0, 0, 0, null_mut(), null_mut(), null_mut(), null_mut()) };
+        assert!(!dead.is_null(), "failed to create dummy window for destroyed-HWND test");
+        unsafe { DestroyWindow(dead) };
+        let dropped = Arc::new(AtomicBool::new(false));
+        let ok = unsafe { post_box(dead, WM_APPS_DATA, DropFlag(Arc::clone(&dropped))) };
+        assert!(!ok);
+        assert!(dropped.load(Ordering::SeqCst), "payload must be dropped when PostMessageW fails");
+    }
+}
