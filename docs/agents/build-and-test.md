@@ -27,8 +27,14 @@ When working offline, use a fresh shell with the ordinary rustup proxy and cache
 Keep credentials, cache addresses and host paths outside this repository.
 
 The session puts the rustup Cargo proxy first because [packaging](../../scripts/build-plugins.ps1) parses JSON
-and validates paths from [the payload list](../../payload.txt). It clears shared target directory overrides,
+and validates paths from [the payload list](../../payload.txt). It clears target directory environment overrides,
 disables incremental compilation for sccache and selects bundled LLD on enabled x64 MSVC hosts.
+Packaging passes each workspace's own `target` directory explicitly. That keeps a Cargo home
+`build.target-dir` setting from sending the installer and plugins into a shared output directory.
+To check this on a redirected host, compare `cargo metadata --locked --no-deps --format-version 1`
+with the paths from [build-all](../../scripts/build-all.ps1). The installer must land under
+`target/release`, the search pair under `plugins/rust-search/target/release`, and every payload
+file must match the build's reported executable. Regular test builds can still use the shared target.
 The [root Cargo configuration](../../.cargo/config.toml) supplies the static CRT flag once, including when
 building inside [Rust Search](../../plugins/rust-search/Cargo.toml). Keep its separate lockfile, target directory
 and unwind policy. Registry dependencies omit debug data in dev and test builds. Workspace code keeps its
