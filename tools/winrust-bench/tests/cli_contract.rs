@@ -395,6 +395,7 @@ fn phase3_hyperfine_and_doctor_tool_probes_work() {
 fn json_str(s: &str) -> String { format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")) }
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+    assert!(args.iter().any(|a| a == "--output=pipe"), "expected --output=pipe in hyperfine args: {args:?}");
     let out = args.windows(2).find(|w| w[0] == "--export-json").map(|w| &w[1]).expect("--export-json");
     let cmd = args.last().cloned().unwrap_or_default();
     let body = format!("{{\"results\":[{{\"command\":{},\"mean\":0.042,\"stddev\":0.002,\"median\":0.041,\"min\":0.040,\"max\":0.045,\"user\":0.020,\"system\":0.005}}]}}", json_str(&cmd));

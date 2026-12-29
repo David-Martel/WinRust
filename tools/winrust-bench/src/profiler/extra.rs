@@ -47,6 +47,7 @@ pub(super) fn run_hyperfine(
     cmdline.extend(effective_args.iter().map(|a| quote_shell_words_arg(a)));
     let args = vec![
         "--shell=none".into(),
+        "--output=pipe".into(),
         "--warmup".into(), opts.warmup.to_string(),
         "--runs".into(), opts.iterations.max(1).to_string(),
         "--export-json".into(), out_file.to_string_lossy().into_owned(),
