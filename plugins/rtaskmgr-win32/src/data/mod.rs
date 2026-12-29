@@ -176,7 +176,7 @@ pub struct Data {
     pub pools: Vec<PoolState>,
     pub(super) disk_formatted: HashMap<u32, u64>,
     pub nics: Vec<NicState>,
-    user_cache: HashMap<u32, Option<String>>,
+    user_cache: HashMap<(u32, u64), Option<String>>,
     disk_meta: HashMap<u32, (hw::DiskInfo, u64)>,
     /// Температуру GPU читаем, пока открыта страница GPU (или всегда, если включено в параметрах):
     /// опрос драйвера может будить дискретную видеокарту ноутбука.

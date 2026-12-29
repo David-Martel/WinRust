@@ -1,9 +1,10 @@
 //! Эвристики «подозрительных» процессов. Это подсказки для внимания, а не антивирус:
 //! совпадение с правилом не значит, что программа вредоносная (и наоборот).
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     ptr::{null, null_mut},
     sync::{mpsc, Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -257,37 +258,125 @@ fn verdict_with_signer(rc: u32, signer: Option<&str>) -> Sig {
     }
 }
 
-/// Кэш проверок подписи: проверка идёт в фоновом потоке, чтобы не тормозить интерфейс.
+const SIG_CACHE_CAP: usize = 2048;
+const SIG_RECHECK_AFTER: Duration = Duration::from_secs(60);
+
+type FileStamp = (u64, u64);
+
+fn file_stamp(path: &str) -> Option<FileStamp> {
+    let m = std::fs::metadata(path).ok()?;
+    let mt = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs();
+    Some((mt, m.len()))
+}
+
+struct SigEntry {
+    sig: Sig,
+    stamp: Option<FileStamp>,
+    checked_at: Option<Instant>,
+    in_flight: bool,
+}
+
+struct SigJob {
+    path: String,
+    epoch: u64,
+    prev_stamp: Option<FileStamp>,
+}
+
+struct SigCacheState {
+    map: HashMap<String, SigEntry>,
+    order: VecDeque<String>,
+    epoch: u64,
+}
+
+impl SigCacheState {
+    fn new() -> Self {
+        Self { map: HashMap::new(), order: VecDeque::new(), epoch: 0 }
+    }
+
+    fn request(&mut self, path: &str, now: Instant, cap: usize) -> (Sig, Option<SigJob>) {
+        if let Some(entry) = self.map.get_mut(path) {
+            let stale = entry.checked_at.is_some_and(|t| now.duration_since(t) >= SIG_RECHECK_AFTER);
+            let job = if stale && !entry.in_flight {
+                entry.in_flight = true;
+                Some(SigJob { path: path.to_string(), epoch: self.epoch, prev_stamp: entry.stamp })
+            } else {
+                None
+            };
+            return (entry.sig, job);
+        }
+        while self.map.len() >= cap {
+            let Some(oldest) = self.order.pop_front() else { break };
+            if self.map.remove(&oldest).is_some() {
+                self.epoch = self.epoch.wrapping_add(1);
+            }
+        }
+        let key = path.to_string();
+        self.order.push_back(key.clone());
+        self.map.insert(key.clone(), SigEntry { sig: Sig::Unknown, stamp: None, checked_at: None, in_flight: true });
+        (Sig::Unknown, Some(SigJob { path: key, epoch: self.epoch, prev_stamp: None }))
+    }
+
+    #[cfg(test)]
+    fn complete(&mut self, job_epoch: u64, path: &str, sig: Sig, stamp: Option<FileStamp>, now: Instant) -> bool {
+        if self.epoch != job_epoch {
+            return false;
+        }
+        let Some(entry) = self.map.get_mut(path) else { return false };
+        entry.sig = sig;
+        entry.stamp = stamp;
+        entry.checked_at = Some(now);
+        entry.in_flight = false;
+        true
+    }
+}
+
+fn run_sig_job(job: SigJob, stamp_fn: impl FnOnce(&str) -> Option<FileStamp>, verify_fn: impl FnOnce(&str) -> Sig) -> (Option<FileStamp>, Option<Sig>) {
+    let stamp = stamp_fn(&job.path);
+    if job.prev_stamp.is_some() && stamp == job.prev_stamp {
+        return (stamp, None);
+    }
+    (stamp, Some(verify_fn(&job.path)))
+}
+
+/// Кэш проверок подписи: проверка и metadata I/O идут только в фоновом потоке, чтобы не тормозить интерфейс.
 pub struct SigCache {
-    map: Arc<Mutex<HashMap<String, Sig>>>,
-    tx: mpsc::Sender<String>,
+    state: Arc<Mutex<SigCacheState>>,
+    tx: mpsc::Sender<SigJob>,
 }
 
 impl SigCache {
     pub fn new() -> Self {
-        let map = Arc::new(Mutex::new(HashMap::new()));
-        let (tx, rx) = mpsc::channel::<String>();
-        let m = map.clone();
+        let state = Arc::new(Mutex::new(SigCacheState::new()));
+        let (tx, rx) = mpsc::channel::<SigJob>();
+        let st = state.clone();
         std::thread::spawn(move || {
-            for p in rx {
-                let s = verify(&p);
-                if let Ok(mut g) = m.lock() {
-                    g.insert(p, s);
+            for job in rx {
+                let (job_epoch, path) = (job.epoch, job.path.clone());
+                let (stamp, verified) = run_sig_job(job, file_stamp, verify);
+                let now = Instant::now();
+                let mut g = st.lock().unwrap_or_else(|e| e.into_inner());
+                if g.epoch == job_epoch {
+                    if let Some(entry) = g.map.get_mut(&path) {
+                        if let Some(sig) = verified {
+                            entry.sig = sig;
+                        }
+                        entry.stamp = stamp;
+                        entry.checked_at = Some(now);
+                        entry.in_flight = false;
+                    }
                 }
             }
         });
-        Self { map, tx }
+        Self { state, tx }
     }
 
-    /// Сразу возвращает известный результат; для нового файла ставит проверку в очередь и отдаёт Unknown.
+    /// Сразу возвращает известный результат без дискового I/O; для нового файла ставит проверку в очередь.
     pub fn get(&self, path: &str) -> Sig {
-        let Ok(mut g) = self.map.lock() else { return Sig::Unknown };
-        if let Some(s) = g.get(path) {
-            return *s;
+        let (sig, job) = self.state.lock().unwrap_or_else(|e| e.into_inner()).request(path, Instant::now(), SIG_CACHE_CAP);
+        if let Some(job) = job {
+            let _ = self.tx.send(job);
         }
-        g.insert(path.to_string(), Sig::Unknown);
-        let _ = self.tx.send(path.to_string());
-        Sig::Unknown
+        sig
     }
 }
 
@@ -311,6 +400,39 @@ mod tests {
         assert!(r.is_empty());
         let r = assess(&facts("svchost.exe", r"C:\Windows\System32\svchost.exe", Some("services.exe"), true, Sig::Unknown));
         assert!(r.is_empty());
+    }
+
+    #[test]
+    fn sig_cache_fifo_eviction_rejects_stale_worker_and_rechecks_metadata() {
+        let t0 = Instant::now();
+        let mut st = SigCacheState::new();
+        let (s1, j1) = st.request("a.exe", t0, 2);
+        let j1 = j1.unwrap();
+        assert_eq!(s1, Sig::Unknown);
+        assert!(st.complete(j1.epoch, "a.exe", Sig::Signed, Some((10, 100)), t0));
+
+        let (_, j2) = st.request("b.exe", t0, 2);
+        let j2 = j2.unwrap();
+        assert!(st.complete(j2.epoch, "b.exe", Sig::Unsigned, Some((20, 200)), t0));
+
+        // Third entry FIFO-evicts "a.exe" and bumps epoch, so stale completion for j1 is rejected.
+        let (_, j3) = st.request("c.exe", t0, 2);
+        assert!(j3.is_some());
+        assert!(!st.map.contains_key("a.exe") && st.map.contains_key("b.exe") && st.map.contains_key("c.exe"));
+        assert!(!st.complete(j1.epoch, "a.exe", Sig::Signed, Some((10, 100)), t0));
+        assert!(!st.map.contains_key("a.exe"));
+
+        // After SIG_RECHECK_AFTER, unchanged metadata skips verify while changed metadata re-verifies.
+        let t1 = t0 + SIG_RECHECK_AFTER;
+        let (hit, recheck) = st.request("b.exe", t1, 2);
+        assert_eq!(hit, Sig::Unsigned);
+        let recheck = recheck.unwrap();
+        let (same_stamp, same_ver) = run_sig_job(recheck, |_| Some((20, 200)), |_| panic!("must skip verify when stamp matches"));
+        assert_eq!((same_stamp, same_ver), (Some((20, 200)), None));
+
+        let recheck2 = SigJob { path: "b.exe".into(), epoch: st.epoch, prev_stamp: Some((20, 200)) };
+        let (new_stamp, new_ver) = run_sig_job(recheck2, |_| Some((21, 205)), |_| Sig::Microsoft);
+        assert_eq!((new_stamp, new_ver), (Some((21, 205)), Some(Sig::Microsoft)));
     }
 
     #[test]

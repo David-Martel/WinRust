@@ -36,8 +36,8 @@ pub(super) struct SlowSample {
     pub temps: HashMap<Luid, f32>,
     /// Процессы, файла которых нет.
     pub gone: HashSet<u32>,
-    /// Only newly-resolved or PID-reused process owners.
-    pub new_users: HashMap<u32, Option<String>>,
+    /// Only newly-resolved or PID-reused process owners, keyed by `(pid, start_time)`.
+    pub new_users: HashMap<(u32, u64), Option<String>>,
     /// Only newly-seen or letter-changed disk metadata.
     pub disk_meta: HashMap<u32, (hw::DiskInfo, u64)>,
 }
@@ -124,7 +124,7 @@ fn resolve_users_with(
     cache: &mut HashMap<u32, (u64, Option<String>)>,
     procs: impl Iterator<Item = (u32, u64)>,
     mut lookup: impl FnMut(u32) -> Option<String>,
-) -> HashMap<u32, Option<String>> {
+) -> HashMap<(u32, u64), Option<String>> {
     let mut prev = std::mem::take(cache);
     let mut resolved = HashMap::new();
     for (pid, start_time) in procs {
@@ -135,7 +135,7 @@ fn resolve_users_with(
             }
         }
         let user = lookup(pid);
-        resolved.insert(pid, user.clone());
+        resolved.insert((pid, start_time), user.clone());
         cache.insert(pid, (start_time, user));
     }
     resolved
@@ -178,7 +178,7 @@ mod tests {
             calls.push(pid);
             if pid == 10 { Some("alice".into()) } else { None }
         });
-        assert_eq!(r1, HashMap::from([(10, Some("alice".into())), (20, None)]));
+        assert_eq!(r1, HashMap::from([((10, 100), Some("alice".into())), ((20, 200), None)]));
         assert_eq!(calls, vec![10, 20]);
 
         // Same (pid, start_time) performs zero lookups (including cached None).
@@ -195,7 +195,7 @@ mod tests {
             calls.push(pid);
             if pid == 10 { None } else { Some("bob".into()) }
         });
-        assert_eq!(r3, HashMap::from([(10, None), (20, Some("bob".into()))]));
+        assert_eq!(r3, HashMap::from([((10, 101), None), ((20, 201), Some("bob".into()))]));
         assert_eq!(calls, vec![10, 20]);
 
         // Exited PID 10 is dropped, so when it reappears with the same start_time it is re-queried.
@@ -210,7 +210,7 @@ mod tests {
             calls.push(pid);
             Some("carol".into())
         });
-        assert_eq!(r5, HashMap::from([(10, Some("carol".into()))]));
+        assert_eq!(r5, HashMap::from([((10, 101), Some("carol".into()))]));
         assert_eq!(calls, vec![10]);
     }
 

@@ -48,16 +48,27 @@ pub fn priority_name(pid: u32) -> String {
 /// and its PID can be reused between collecting the process list and this call.
 pub fn ensure_priority(pid: u32, expected_name: &str, class: u32) -> bool {
     with_proc(pid, PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION, |h| unsafe {
-        let mut path = vec![0u16; 32768];
-        let mut len = path.len() as u32;
-        if winapi::um::winbase::QueryFullProcessImageNameW(h, 0, path.as_mut_ptr(), &mut len) == 0 {
+        let mut stack = [0u16; 512];
+        let mut len = stack.len() as u32;
+        let name = if winapi::um::winbase::QueryFullProcessImageNameW(h, 0, stack.as_mut_ptr(), &mut len) != 0 {
+            String::from_utf16_lossy(&stack[..len as usize])
+        } else if winapi::um::errhandlingapi::GetLastError() == winapi::shared::winerror::ERROR_INSUFFICIENT_BUFFER {
+            let mut heap = vec![0u16; 32768];
+            let mut hlen = heap.len() as u32;
+            if winapi::um::winbase::QueryFullProcessImageNameW(h, 0, heap.as_mut_ptr(), &mut hlen) == 0 {
+                return false;
+            }
+            String::from_utf16_lossy(&heap[..hlen as usize])
+        } else {
             return false;
-        }
-        let path = String::from_utf16_lossy(&path[..len as usize]);
-        let name = path.rsplit(['\\', '/']).next().unwrap_or_default();
-        if name.to_lowercase() != expected_name.to_lowercase() {
-            return false;
-        }
+        };
+        let file = name.rsplit(['\\', '/']).next().unwrap_or_default();
+        let matched = if file.is_ascii() && expected_name.is_ascii() {
+            file.eq_ignore_ascii_case(expected_name)
+        } else {
+            file.to_lowercase() == expected_name.to_lowercase()
+        };
+        if !matched { return false; }
         let current = GetPriorityClass(h);
         current != 0 && current != class && SetPriorityClass(h, class) != 0
     }).unwrap_or(false)
@@ -140,19 +151,30 @@ pub fn set_efficiency(pid: u32, on: bool) -> bool {
         control: u32,
         state: u32,
     }
-    // приоритет до включения режима: его и возвращаем
-    static BEFORE: std::sync::Mutex<Vec<(u32, u32)>> = std::sync::Mutex::new(Vec::new());
+    // (pid, creation_filetime) -> priority before enabling efficiency mode
+    const BEFORE_CAP: usize = 1024;
+    static BEFORE: std::sync::Mutex<Vec<((u32, u64), u32)>> = std::sync::Mutex::new(Vec::new());
+    let creation_time = |h: HANDLE| unsafe {
+        let (mut c, mut e, mut k, mut u) = (std::mem::zeroed(), std::mem::zeroed(), std::mem::zeroed(), std::mem::zeroed());
+        if winapi::um::processthreadsapi::GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u) != 0 {
+            (u64::from(c.dwHighDateTime) << 32) | u64::from(c.dwLowDateTime)
+        } else {
+            0
+        }
+    };
     // Querying the old priority is optional. Sandboxed processes may grant only SET.
     let apply = |h| unsafe {
         // control = 0 при выключении: троттлинг снова решает Windows (control = 1, state = 0 запретил бы его)
         let t = Throttle { version: 1, control: on as u32 /*EXECUTION_SPEED*/, state: on as u32 };
         let a = SetProcessInformation(h, 4 /*ProcessPowerThrottling*/, &t as *const _ as *const _, std::mem::size_of::<Throttle>() as u32) != 0;
-        let mut before = BEFORE.lock().unwrap();
-        let found = before.iter().position(|b| b.0 == pid);
+        let key = (pid, creation_time(h));
+        let mut before = BEFORE.lock().unwrap_or_else(|e| e.into_inner());
+        let found = before.iter().position(|b| b.0 == key);
         let old = found.map(|i| before.swap_remove(i).1);
         let class = if on {
             let now = old.unwrap_or_else(|| GetPriorityClass(h));
-            before.push((pid, now));
+            if before.len() >= BEFORE_CAP { before.remove(0); }
+            before.push((key, now));
             IDLE_PRIORITY_CLASS
         } else {
             old.filter(|&c| c != 0).unwrap_or(NORMAL_PRIORITY_CLASS)

@@ -185,9 +185,11 @@ impl App {
             GetClientRect(hwnd, &mut rc);
             let (w, h) = (rc.right, rc.bottom);
             if w > 0 && h > 0 {
-                let mem = winapi::um::wingdi::CreateCompatibleDC(hdc);
-                let bmp = winapi::um::wingdi::CreateCompatibleBitmap(hdc, w, h);
-                let old = winapi::um::wingdi::SelectObject(mem, bmp as *mut _);
+                thread_local! {
+                    static BACKBUF: winrust_common::backbuf::BackBuffer = const { winrust_common::backbuf::BackBuffer::new() };
+                }
+                let mem = BACKBUF.with(|b| b.get(hdc as _, w, h)) as winapi::shared::windef::HDC;
+                if mem.is_null() { EndPaint(hwnd, &ps); return; }
                 let g = G { dc: mem, seen: hdc, s: self.scale, th: ui.th, fonts: &self.fonts };
                 let lay = self.compute_layout(&g, &ui, &d, w, h);
                 // прокрутка не должна выходить за содержимое
@@ -202,7 +204,7 @@ impl App {
                 }
                 let ui = &*ui;
                 let Some(lay) = &ui.lay else { unreachable!() };
-                g.fill(R::new(ps.rcPaint.left, ps.rcPaint.top, ps.rcPaint.right, ps.rcPaint.bottom), ui.th.bg);
+                g.fill(R::new(0, 0, w, h), ui.th.bg);
                 match ui.page {
                     Page::Performance => self.draw_performance(&g, ui, &d, lay),
                     Page::Insights => self.draw_insights(&g, ui, &d, lay),
@@ -214,10 +216,7 @@ impl App {
                 self.draw_overlay(&g, ui, lay.client);
                 self.draw_run_dialog(&g, ui, lay);
                 self.keep_looks(&g, ui, &d);
-                winapi::um::wingdi::BitBlt(hdc, 0, 0, w, h, mem, 0, 0, winapi::um::wingdi::SRCCOPY);
-                winapi::um::wingdi::SelectObject(mem, old);
-                winapi::um::wingdi::DeleteObject(bmp as *mut _);
-                winapi::um::wingdi::DeleteDC(mem);
+                BACKBUF.with(|b| b.show(hdc as _, &windows_sys::Win32::Foundation::RECT { left: 0, top: 0, right: w, bottom: h }));
                 if let Some(path) = layout_log_path() {
                     // только для автотестов: где лежат кнопки, шапка и первая строка (физические пиксели клиентской области)
                     let mut t = format!("scale={}\nrow0={:?}\nheader={:?}\n", self.scale, (lay.rows_area.l, lay.rows_area.t, lay.rows_area.r, lay.rows_area.b), (lay.header.l, lay.header.t, lay.header.r, lay.header.b));
