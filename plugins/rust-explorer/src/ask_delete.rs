@@ -2,6 +2,7 @@
 //! confirmation dialog" (Properties of the Recycle Bin), so Explorer and this window always agree; Windows has it off.
 
 use super::*;
+use winrust_common::location::{self, Volume};
 
 const NO_CONFIRM: i32 = 0x4; // SHELLSTATE.fNoConfirmRecycle, the 3rd flag
 
@@ -85,18 +86,20 @@ fn permanent_flags(default_yes: bool) -> MESSAGEBOX_STYLE {
     if default_yes { base } else { base | MB_DEFBUTTON2 }
 }
 
-fn is_unc_path(p: &Path) -> bool {
-    let s = p.to_string_lossy();
-    let Some(rest) = s.strip_prefix(r"\\").or_else(|| s.strip_prefix("//")) else { return false; };
-    if let Some(after) = rest.strip_prefix(r"?\").or_else(|| rest.strip_prefix("?/")) {
-        let bytes = after.as_bytes();
-        return bytes.len() >= 4 && bytes[..3].eq_ignore_ascii_case(b"UNC") && matches!(bytes[3], b'\\' | b'/');
-    }
-    !rest.is_empty() && !rest.starts_with(['.', '?', '\\', '/'])
-}
-
 fn drive_type_bypasses_bin(drive_type: u32) -> bool {
     matches!(drive_type, 2 | 4 | 5 | 6) // DRIVE_REMOVABLE, DRIVE_REMOTE, DRIVE_CDROM, DRIVE_RAMDISK
+}
+
+/// Whether a delete on such a volume cannot go to a Recycle Bin. `named`: the mount manager has a name for the volume,
+/// `nuke`: NukeOnDelete in Windows' entry under that name, None: there is none.
+fn bypasses_bin(volume: Volume, drive_type: u32, named: bool, nuke: Option<u32>) -> bool {
+    match volume {
+        Volume::Network => true,
+        // a cloud drive without a name (an rclone mount) has no bin. Google Drive has one, under a new name at each start, so
+        // Windows may have no entry for today's yet: deleting for good then would pass the bin by
+        Volume::Program => !named || nuke == Some(1),
+        _ => drive_type_bypasses_bin(drive_type) || nuke == Some(1),
+    }
 }
 
 fn volume_guid(volume_name: &str) -> Option<&str> {
@@ -105,34 +108,51 @@ fn volume_guid(volume_name: &str) -> Option<&str> {
     (end > start + 1).then_some(&volume_name[start..=end])
 }
 
+/// The {GUID} of the volume mounted at `root`, under which Windows keeps its Recycle Bin settings.
+fn volume_name(root: &[u16]) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
+    let mut name = [0u16; 64];
+    if unsafe { GetVolumeNameForVolumeMountPointW(root.as_ptr(), name.as_mut_ptr(), name.len() as u32) } == 0 { return None; }
+    let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    let text = String::from_utf16_lossy(&name[..len]);
+    volume_guid(&text).map(str::to_owned)
+}
+
+fn nuke_on_delete(guid: &str) -> Option<u32> {
+    winrust_common::reg::get_dword(&format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{guid}"), "NukeOnDelete")
+}
+
+/// On the window's thread: a share or a cloud drive is not asked anything.
 fn volume_bypasses_bin(dir: &Path) -> bool {
-    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW};
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumePathNameW};
+    let volume = location::of(dir);
+    match volume {
+        Volume::Network => return true,
+        Volume::Program => {
+            // the root by its letter, also for a \\?\ path
+            let guid = winrust_common::storage::drive_letter_for_path(dir).and_then(|c| volume_name(&w(&format!("{c}:\\"))));
+            return bypasses_bin(volume, 3, guid.is_some(), guid.and_then(|g| nuke_on_delete(&g)));
+        }
+        Volume::Local | Volume::None => {}
+    }
     let dir_w = w(&dir.to_string_lossy());
     let mut vol = vec![0u16; dir_w.len().max(260) + 2];
     if unsafe { GetVolumePathNameW(dir_w.as_ptr(), vol.as_mut_ptr(), vol.len() as u32) } == 0 {
         return false;
     }
     let drive_type = unsafe { GetDriveTypeW(vol.as_ptr()) };
-    if drive_type_bypasses_bin(drive_type) { return true; }
-    if drive_type != 3 { return false; } // DRIVE_FIXED
-    let mut name = [0u16; 64];
-    if unsafe { GetVolumeNameForVolumeMountPointW(vol.as_ptr(), name.as_mut_ptr(), name.len() as u32) } == 0 {
-        return false;
-    }
-    let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
-    let text = String::from_utf16_lossy(&name[..len]);
-    let Some(guid) = volume_guid(&text) else { return false; };
-    winrust_common::reg::get_dword(&format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{guid}"), "NukeOnDelete") == Some(1)
+    let guid = if drive_type == 3 { volume_name(&vol) } else { None }; // only a fixed drive has a setting
+    bypasses_bin(volume, drive_type, guid.is_some(), guid.and_then(|g| nuke_on_delete(&g)))
 }
 
-/// True when every path in `paths` will bypass the Recycle Bin (policy, portable/MTP, UNC/network, removable media,
-/// or a fixed volume with NukeOnDelete), so callers can show one combined permanent-delete confirmation up front.
+/// True when every path in `paths` will bypass the Recycle Bin (policy, portable/MTP, UNC/network, removable media, a
+/// cloud drive without a bin, or a fixed volume with NukeOnDelete), so callers can show one combined permanent-delete confirmation up front.
 pub(super) fn permanently_deletes(paths: &[PathBuf]) -> bool {
     if paths.is_empty() { return false; }
     if explorer_policy("NoRecycleFiles") { return true; }
     let mut cache = std::collections::HashMap::<&Path, bool>::new();
     paths.iter().all(|p| {
-        if sh::is_portable(p) || is_unc_path(p) { return true; }
+        if sh::is_portable(p) || location::of(p) == Volume::Network { return true; }
         let dir = p.parent().unwrap_or(p.as_path());
         *cache.entry(dir).or_insert_with(|| volume_bypasses_bin(dir))
     })
@@ -184,16 +204,26 @@ mod tests {
     }
 
     #[test]
-    fn unc_drive_type_and_volume_guid_helpers_classify_recycle_bin_bypass() {
-        assert!(is_unc_path(Path::new(r"\\server\share\file.txt")));
-        assert!(is_unc_path(Path::new(r"//server/share/file.txt")));
-        assert!(is_unc_path(Path::new(r"\\?\UNC\server\share\file.txt")));
-        assert!(is_unc_path(Path::new(r"\\?\unc\server\share")));
-        assert!(!is_unc_path(Path::new(r"C:\Users\file.txt")));
-        assert!(!is_unc_path(Path::new(r"\\?\C:\Users\file.txt")));
-        assert!(!is_unc_path(Path::new(r"\\.\C:\Users\file.txt")));
-        assert!(!is_unc_path(Path::new(r"\\?\é")));
+    fn a_cloud_drive_without_a_recycle_bin_deletes_for_good() {
+        const FIXED: u32 = 3;
+        assert!(bypasses_bin(Volume::Program, FIXED, false, None), "an rclone mount has no name and no bin");
+        assert!(!bypasses_bin(Volume::Program, FIXED, true, None), "Google Drive after a restart: a new name, no entry yet");
+        assert!(!bypasses_bin(Volume::Program, FIXED, true, Some(0)));
+        assert!(bypasses_bin(Volume::Program, FIXED, true, Some(1)));
+        assert!(bypasses_bin(Volume::Network, FIXED, true, Some(0)));
+        assert!(!bypasses_bin(Volume::Local, FIXED, true, None) && !bypasses_bin(Volume::Local, FIXED, false, None));
+        assert!(bypasses_bin(Volume::Local, FIXED, true, Some(1)) && bypasses_bin(Volume::Local, 2, false, None));
+    }
 
+    #[test]
+    fn a_share_deletes_for_good_however_its_path_is_written() {
+        for p in [r"\\server\share\file.txt", "//server/share/file.txt", r"\\?\UNC\server\share\file.txt"] {
+            assert!(permanently_deletes(&[PathBuf::from(p)]), "{p}");
+        }
+    }
+
+    #[test]
+    fn drive_type_and_volume_guid_helpers_classify_recycle_bin_bypass() {
         assert!(drive_type_bypasses_bin(2)); // DRIVE_REMOVABLE
         assert!(!drive_type_bypasses_bin(3)); // DRIVE_FIXED
         assert!(drive_type_bypasses_bin(4)); // DRIVE_REMOTE

@@ -19,7 +19,7 @@ The stock image assertion assumes no custom shortcut icon override.
 |---|---|
 | `actions/` | open, new, rename, paste (`pasted.rs`: select what came), properties and ZIP handling (`mod.rs`, submodules; `as_admin.rs` = a new item where only an administrator may write; `opening.rs` = what Enter and a double click open). |
 | `appchooser/` | the "Choose an app" window of "Open with…" (#667): search field, handlers + Start menu programs, "Browse…" last. |
-| `ask_delete.rs` | the question before files go to the Recycle Bin (#1931) and Shift+Delete permanent delete confirmation default (#4160). |
+| `ask_delete.rs` | the question before files go to the Recycle Bin (#1931) and Shift+Delete permanent delete confirmation default (#4160). A delete that cannot go to a bin says it is permanent: a share always, a cloud drive that looks like a disk when Windows has no volume name for it (such an rclone mount has no bin; Google Drive keeps its own). |
 | `batch_rename/` | Rename (F2, toolbar, menus): the name box on one item, a window for several (`mod.rs`, `dialog.rs`; pure: `layout.rs` where its parts are, `plan.rs` new names and conflicts, `steps.rs` order and swaps). |
 | `checksum.rs` | "SHA-256 checksum" of one file: progress, result and the comparison with the checksum on the clipboard, in one task dialog on its own thread. |
 | `clipcue.rs` | the cue on files waiting on the clipboard (#681): cut = dimmed icon, copy = outline. |
