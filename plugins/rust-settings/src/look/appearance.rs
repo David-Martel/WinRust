@@ -36,10 +36,20 @@ fn theme_name() -> String {
 }
 
 fn percent(v: impl std::fmt::Display) -> String {
-    if atmos::current().is_some() { format!("{v} %") } else { "—".into() }
+    if atmos::current().is_some() { return format!("{v} %"); }
+    t!("Нужна тема WinRust", "Requires a WinRust theme", ar: "يتطلب سمة WinRust", ja: "WinRust のテーマが必要です", pt: "Requer um tema do WinRust", zh: "需要 WinRust 主题", cs: "Vyžaduje motiv WinRustu", es: "Requiere un tema de WinRust", de: "Erfordert ein WinRust-Design", fr: "Nécessite un thème WinRust", tr: "WinRust teması gerekir", tw: "需要 WinRust 佈景主題", ko: "WinRust 테마 필요", uk: "Потрібна тема WinRust", pl: "Wymaga motywu WinRust").into()
 }
 
 impl Appearance {
+    /// Nothing to choose until a theme is on. The row is drawn as unavailable and says why.
+    pub(crate) fn locked(self) -> bool {
+        self.locked_by(atmos::current().is_some())
+    }
+
+    fn locked_by(self, themed: bool) -> bool {
+        matches!(self, Transparency | Grain) && !themed
+    }
+
     pub(crate) fn listed(self) -> bool {
         match self {
             Theme => st::style() == Style::Normal,
@@ -102,6 +112,15 @@ pub(super) fn colors_locked() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Without a theme the two rows showed "—" and an arrow that opened nothing.
+    #[test]
+    fn only_the_settings_of_a_theme_are_locked_without_one() {
+        for setting in [Transparency, Grain] {
+            assert!(setting.locked_by(false) && !setting.locked_by(true));
+        }
+        assert!(!Theme.locked_by(false), "the theme is what unlocks them");
+    }
 
     #[test]
     fn landscape_switch_only_changes_the_scenery() {
