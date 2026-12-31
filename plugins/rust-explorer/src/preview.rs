@@ -9,7 +9,7 @@ use windows_sys::Win32::{
     UI::{Controls::*, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*},
 };
 
-use crate::wm::WM_IMAGE;
+use crate::{finding::Source, wm::WM_IMAGE};
 const SIZE: i32 = 400;
 
 #[derive(Clone)]
@@ -60,13 +60,11 @@ fn is_media(p: &Path) -> bool {
     super::is_pic(p) || p.extension().and_then(|e| e.to_str()).is_some_and(|e| ["mp4", "mkv", "avi", "mov", "wmv", "webm", "m4v", "mpg", "mpeg", "ts"].contains(&e.to_ascii_lowercase().as_str()))
 }
 
-/// Whether the file is on this disk, or only in the cloud: reading it would download it (#134), but the cloud has a small picture of it.
-/// None: it is neither, as a file in an archive.
-fn here(p: &Path) -> Option<bool> {
-    const CLOUD: u32 = 0x0040_0000; // RECALL_ON_DATA_ACCESS
-    const AWAY: u32 = 0x1000 | 0x0004_0000; // OFFLINE, RECALL_ON_OPEN
+/// Where the picture of `p` may come from: a file that is only in the cloud is not downloaded for it (#134), the cloud has a
+/// small picture of it. None: it is no file on a disk, as one in an archive.
+fn source_of(p: &Path) -> Option<Source> {
     let has = fs::metadata(p).ok().filter(|m| m.is_file())?.file_attributes();
-    if has & CLOUD != 0 { Some(false) } else { (has & AWAY == 0).then_some(true) }
+    Some(Source::of(winrust_common::location::of(p), has))
 }
 
 /// Top left of a w x h popup at the pointer: below right of it, on the other side where the work area ends.
@@ -186,8 +184,8 @@ fn push(job: PreviewJob) {
                 if !should_decode(job.asked, &LATEST) {
                     continue;
                 }
-                let Some(here) = here(&job.path) else { continue };
-                if let Some(bmp) = super::sh::image_so_far(&job.path, SIZE, here, job.main, job.era) && (!should_decode(job.asked, &LATEST) || PostMessageW(job.list as HWND, WM_IMAGE, job.asked, bmp) == 0) {
+                let Some(source) = source_of(&job.path) else { continue };
+                if let Some(bmp) = super::sh::image_so_far(&job.path, SIZE, source, job.main, job.era) && (!should_decode(job.asked, &LATEST) || PostMessageW(job.list as HWND, WM_IMAGE, job.asked, bmp) == 0) {
                     DeleteObject(bmp as _);
                 }
             }

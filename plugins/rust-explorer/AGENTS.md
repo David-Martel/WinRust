@@ -34,7 +34,7 @@ The stock image assertion assumes no custom shortcut icon override.
 | `exact.rs` | std::fs for files whose name an ordinary path cannot say (`foo.`, `nul`): file jobs use it as `fs`; a row's file is `row_path`, never `dir.join(name)`. |
 | `explorer_pins.rs` | Windows Explorer's pinned Quick access folders, read from its `.automaticDestinations-ms` Jump List (`DestList` stream) so a first run can import them (#1109). |
 | [`fences/`](src/fences/mod.rs) | Desktop fences, mirrored folders, painting, menus and OLE drops. The watchdog logs up to three missed probes. Keep hang diagnostics outside the affected process to avoid freezing the desktop during icon loads. |
-| `finding/` | search, folder sizes, network drives and the pane's "Recent files" (`mod.rs`, `gone.rs`, `indexed.rs` = answers of the rust-search service, on workers, `net.rs`, `lan.rs` = the computers of the Network page, `recent.rs`, `scope.rs`, `local.rs`, `sizes.rs`). |
+| `finding/` | search, folder sizes, network drives and the pane's "Recent files" (`mod.rs`, `providers.rs` = where a picture or icon of a file may come from, `gone.rs`, `indexed.rs` = answers of the rust-search service, on workers, `net.rs`, `lan.rs` = the computers of the Network page, `recent.rs`, `scope.rs`, `local.rs`, `sizes.rs`). |
 | `folders.rs` | what is remembered about each folder: its sort order, its view (a folder without one takes that of the nearest folder above) and how often it is opened (`folders.txt`). |
 | `goto/` | Goto context submenu: hot-reloaded `goto.txt` bookmarks, quick access, drives, and copy/move to favorite folders (`mod.rs`, `config.rs`, `action.rs`). |
 | `handlers/` | the big arms of the window procedure. |
@@ -56,7 +56,7 @@ The stock image assertion assumes no custom shortcut icon override.
 | `pins.rs` | Rust Explorer's ordered Quick access list, independent of the Windows Shell's pins. |
 | `places.rs` | wallpaper, the saved window place and where the desktop icons may go. |
 | `power.rs` | The shut-down box behind Alt+F4 on the desktop (#189). |
-| `preview.rs` | A bigger picture next to the pointer while it rests on a picture or a video (#139). A cloud-only file shows the picture the cloud has of it and is not downloaded. |
+| `preview.rs` | A bigger picture next to the pointer while it rests on a picture or a video (#139). A cloud-only file shows the picture the cloud has of it and is not downloaded. The preview, row and desktop thumbnails, the details pane and per-file icons ask `finding::Source` first: on a cloud drive that looks like a disk (Google Drive, rclone) only what Windows has cached is shown, else the icon of the type; shares are read as disks are. |
 | `progress/` | Windows 11 style file-operation progress dialog and `panel.rs`. |
 | `recycle/` | rust-explorer --bin: the Recycle Bin window (reads `$Recycle.Bin\<SID>\$I*`; `follow.rs`: the open window follows the bin). |
 | `rowicons/` | the icons of the file list (`mod.rs`, `queue.rs`): extension and per-file icons read on background threads and drained in coalesced UI slices, the row drawn last first. |

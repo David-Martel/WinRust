@@ -132,7 +132,10 @@ pub(super) fn general_icon(name: &str, dir: bool) -> i32 {
 }
 /// System image-list index. Extension-based (no disk access) except for files that carry their own icon.
 /// Can take long on a slow disk: the file list asks through rowicons.rs.
-pub(super) fn icon_of(p: &PathBuf, dir: bool) -> i32 {
+pub(super) fn icon_of(p: &PathBuf, dir: bool) -> i32 { icon_from(p, dir, || crate::finding::Source::at(p)) }
+
+/// `source` is asked only where the file itself would be read for its icon.
+fn icon_from(p: &PathBuf, dir: bool, source: impl FnOnce() -> crate::finding::Source) -> i32 {
     if unc_server(p).is_some() { return ui::stock_icon(windows_sys::Win32::UI::Shell::SIID_DESKTOPPC); } // a computer is not asked for its icon
     if is_bin(p) {
         use windows_sys::Win32::UI::Shell::{SHGSI_SYSICONINDEX, SHSTOCKICONINFO, SIID_RECYCLER, SIID_RECYCLERFULL, SHGetStockIconInfo};
@@ -152,6 +155,9 @@ pub(super) fn icon_of(p: &PathBuf, dir: bool) -> i32 {
     };
     let path = p.to_string_lossy();
     if custom || (!dir && own_icon_type(&ext)) {
+        // a file that is not on this PC is not read for its icon: the type's, asked by a bare name, as the shell reads a file
+        // that is there even when told to go by its attributes
+        if source() != crate::finding::Source::File { return general_icon(&if dir { "x".to_string() } else { format!("x.{ext}") }, dir); }
         let mut fi: SHFILEINFOW = unsafe { std::mem::zeroed() };
         // it fails for what is not on the disk as a file (an entry of a ZIP): the general icon then
         if unsafe { SHGetFileInfoW(w(&path).as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON) } != 0 { return fi.iIcon; }
@@ -410,5 +416,31 @@ mod name_tests {
         assert_eq!(display_label("report.txt", false, false), "report.txt");
         // the desktop shortens too
         assert_eq!(display_label("report.txt", true, false), "report.txt");
+    }
+}
+
+#[cfg(test)]
+mod own_icon_tests {
+    use super::*;
+
+    #[test]
+    fn a_program_that_is_not_here_is_not_read_for_its_icon() {
+        unsafe { let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED); }
+        let dir = crate::finding::fixtures::dir("own-icon");
+        std::fs::create_dir_all(&dir).unwrap();
+        let of_type = general_icon("x.exe", false);
+        // positive control: a program that is here shows its own icon. The shell may give the type's for a copy made just
+        // now (another program still holds it), and keeps that answer for the path: so a new copy each time
+        let program = (0..10).find_map(|n| {
+            let path = dir.join(format!("setup{n}.exe"));
+            std::fs::copy(PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("explorer.exe"), &path).unwrap();
+            let own = icon_of(&path, false) != of_type;
+            if !own { std::thread::sleep(std::time::Duration::from_millis(500)); }
+            own.then_some(path)
+        }).expect("positive control");
+        for source in [crate::finding::Source::Stored, crate::finding::Source::Provider] {
+            assert_eq!(icon_from(&program, false, || source), of_type, "{source:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

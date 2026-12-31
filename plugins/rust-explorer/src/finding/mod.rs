@@ -7,7 +7,9 @@ mod lan;
 mod local;
 mod net;
 mod providers;
-pub(crate) use providers::is_cloud_placeholder;
+pub(crate) use providers::Source;
+#[cfg(test)]
+pub(crate) use providers::fixtures;
 mod recent;
 mod scope;
 mod sizes;

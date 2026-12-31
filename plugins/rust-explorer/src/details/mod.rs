@@ -10,6 +10,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use super::*;
 use super::ui::sc;
+use crate::finding::Source;
 use std::{cell::Cell, path::Path, sync::{Mutex, OnceLock, atomic::{AtomicU64, Ordering as Ord}, mpsc}};
 use windows_sys::Win32::Graphics::Gdi::*;
 
@@ -131,9 +132,7 @@ fn wic_dims(path: &Path) -> Option<(u32, u32)> {
 }
 
 fn picture_dims(path: &Path) -> Option<(u32, u32)> {
-    // reading an online-only (OneDrive) file downloads it: RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS
-    use std::os::windows::fs::MetadataExt;
-    if std::fs::metadata(path).is_ok_and(|m| m.file_attributes() & 0x0044_0000 != 0) { return None; }
+    if Source::at(path) != Source::File { return None; } // opening it would download it
     if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ico")) {
         if let Some(d) = ico_file_dims(path) { return Some(d); }
     }
@@ -150,7 +149,7 @@ fn preview_worker() -> &'static mpsc::Sender<PreviewReq> {
             let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             for req in rx {
                 if req.seq != PREVIEW_GEN.load(Ord::Relaxed) { continue; }
-                let bmp = sh::image(&req.path, req.px).unwrap_or(0);
+                let bmp = sh::image(&req.path, req.px, Source::at(&req.path)).unwrap_or(0);
                 if req.seq != PREVIEW_GEN.load(Ord::Relaxed) { drop_bitmap(bmp); continue; }
                 let dims = picture_dims(&req.path);
                 let res = Preview { seq: req.seq, path: req.path, px: req.px, stamp: req.stamp, bmp, dims };
