@@ -166,7 +166,7 @@ pub(in crate::fly::draw) unsafe fn paint_quick(dc: HDC, k: Kind, w: i32, h: i32,
             SelectObject(dc, f_glyph);
             crate::status::themes::control(dc, if ac { "\u{E83E}" } else { "\u{E83F}" }, r(26, h - 48, 50, h - 12), crate::paint::atmosphere::signal(battery_color(pct, ac, SAVER.load(Relaxed), icon_ink())), DT_CENTER);
             SelectObject(dc, f_semi);
-            text(dc, &format!("{pct}%"), r(54, h - 48, 98, h - 12), pal().text, DT_LEFT);
+            text(dc, &crate::bat_doubt::pct_text(pct), r(54, h - 48, 98, h - 12), pal().text, DT_LEFT);
         }
         let gear = r(w - 54, h - 50, w - 14, h - 10);
         let hg = over == Some(Act::Settings("ms-settings:"));

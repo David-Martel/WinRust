@@ -81,12 +81,12 @@ pub(crate) fn check(explorer: bool) {
     show(level, title, body, move || SAID.store(level, Relaxed));
 }
 
-fn may_show() -> bool {
+pub(crate) fn may_show() -> bool {
     crate::toast_enabled(opt(Opt::NoToasts)) && opt(Opt::NoLowBattery) == 0 && !FULLSCREEN.load(Relaxed) && !fly::any_open()
 }
 
 /// Shows the notice, unless notifications are unwelcome now; `said` is called when it was shown.
-fn show(level: i32, title: String, body: String, said: impl FnOnce() + Send + 'static) {
+pub(crate) fn show(level: i32, title: String, body: String, said: impl FnOnce() + Send + 'static) {
     shared::spawn_one(&BUSY, move || {
         if !notif::welcome() {
             return;

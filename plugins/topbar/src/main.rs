@@ -102,6 +102,7 @@ mod taskbar_rehide;
 mod placement;
 mod desk_icons;
 mod apps;
+mod bat_doubt;
 mod pins;
 mod buttons;
 mod power;

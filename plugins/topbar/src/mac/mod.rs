@@ -155,7 +155,7 @@ pub(crate) unsafe fn status() -> (Status, [i32; 4]) {
     let devs = crate::devbat::list();
     let u = side().1 * crate::SCALE.get();
     let shown = [Opt::NoLang, Opt::NoNet, Opt::NoSound, Opt::NoBatteryPct].map(|o| crate::opt(o) == 0);
-    let key = crate::FONTS.get()[0].1 ^ key_of((pct, u.to_bits(), &devs, shown)) | 1;
+    let key = crate::FONTS.get()[0].1 ^ key_of((pct, crate::bat_doubt::doubted(), u.to_bits(), &devs, shown)) | 1;
     let (k, st, ink) = STATUS.get();
     if k == key {
         return (st, ink);
@@ -174,7 +174,7 @@ pub(crate) unsafe fn status() -> (Status, [i32; 4]) {
     } else {
         [0, em, em / 8, em * 3 / 4]
     };
-    let pw = (pct >= 0).then(|| if shown[3] { text_size(dc, f_small, &format!("{pct}%")).0 } else { 0 });
+    let pw = (pct >= 0).then(|| if shown[3] { text_size(dc, f_small, &crate::bat_doubt::pct_text(pct)).0 } else { 0 });
     let dev_ws: Vec<i32> = devs.iter().take(MAX_DEVS).map(|d| text_size(dc, f_small, &format!("{}%", d.pct)).0).collect();
     SelectObject(dc, old);
     DeleteDC(dc);

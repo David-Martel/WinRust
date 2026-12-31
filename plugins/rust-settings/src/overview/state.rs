@@ -67,7 +67,7 @@ impl Snap {
         Snap {
             net,
             disk,
-            power: [power::percent().map(|p| format!("{p}%")), Some(power::plan_text())].into_iter().flatten().collect::<Vec<_>>().join(" • "),
+            power: [power::percent_text(), Some(power::plan_text())].into_iter().flatten().collect::<Vec<_>>().join(" • "),
             volume: audio::volume(audio::Src::Out),
             out: audio::default_name(false),
             secure: security::all_good(),
