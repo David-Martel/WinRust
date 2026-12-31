@@ -28,7 +28,7 @@ pub(crate) unsafe fn switch_folder_program(h: HWND) {
     let text = exe.to_string_lossy();
     if parse(&text).is_none() { return openwith::cant_start(h, &text); }
     if let Some(d) = file.parent() { let _ = fs::create_dir_all(d); }
-    if let Err(e) = fs::write(file, text.as_bytes()) { warn(h, &e.to_string()); }
+    if let Err(e) = winrust_common::style::write_atomic_bytes(&file, text.as_bytes()) { warn(h, &e.to_string()); }
 }
 
 /// A folder of the desktop: in the chosen program, or in a window of ours without one and when it is gone or does not start.

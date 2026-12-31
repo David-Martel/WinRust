@@ -275,9 +275,15 @@ pub fn drag_end(h: HWND, list: HWND) -> bool {
     for (&i, cell) in sel.iter().zip(targets) {
         set_pos(list, &g, i, cell);
     }
-    save(list);
-    let after = snapshot(list).0;
-    super::undo::record_layout(before, after);
+    match super::save_moved(list, &sel) {
+        Some(Some((before, after))) => super::undo::record_layout(before, after),
+        // no layout saved yet: the whole desktop is the first one
+        Some(None) => {
+            save(list);
+            super::undo::record_layout(before, snapshot(list).0);
+        }
+        None => {}
+    }
     unsafe { desk_alpha::request_render(list) };
     true
 }

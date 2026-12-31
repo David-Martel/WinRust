@@ -100,7 +100,7 @@ impl Base {
         self.0.push((*name, r));
         if let Some(f) = Self::file() {
             let _ = f.parent().map(std::fs::create_dir_all);
-            let _ = std::fs::write(f, self.bytes());
+            let _ = winrust_common::style::write_atomic_bytes(&f, &self.bytes());
         }
         r
     }

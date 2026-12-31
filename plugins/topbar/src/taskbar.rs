@@ -217,7 +217,7 @@ pub(super) unsafe fn remember_taskbar_state() -> usize {
     let mut ab: APPBARDATA = zeroed();
     ab.cbSize = size_of::<APPBARDATA>() as u32; ab.hWnd = tb;
     let s = SHAppBarMessage(ABM_GETSTATE, &mut ab);
-    let _ = winrust_common::user_fs::write(taskbar_state_file(), s.to_string()); s
+    let _ = winrust_common::user_fs::write_atomic(taskbar_state_file(), s.to_string()); s
 }
 pub(super) unsafe fn show_taskbar(state: usize) {
     let _guard = RestoreGuard::enter();

@@ -76,6 +76,27 @@ fn renamed_positions_text(text: &str, names: &[(String, String)]) -> io::Result<
     }).collect())
 }
 
+/// The cells of the moved icons replace their saved ones; every other entry stays, also those of a monitor that is off,
+/// whose icons are only shown elsewhere for the time being. A cell one of the moved icons was put on is free of others.
+fn moved_positions_text(text: &str, moved: &[(String, (i32, i32))]) -> io::Result<String> {
+    validate(text)?;
+    let fits = |name: &str, p: &(i32, i32)| !name.is_empty() && !name.contains(['\r', '\n', '\0']) && p.0.unsigned_abs() <= 1_000_000 && p.1.unsigned_abs() <= 1_000_000;
+    let (mut names, mut cells) = (HashSet::new(), HashSet::new());
+    let moved: Vec<_> = moved.iter().filter(|(name, p)| fits(name, p) && names.insert(name.as_str()) && cells.insert(*p)).collect();
+    let kept = |line: &&str| {
+        let mut fields = line.splitn(3, '\t');
+        match (fields.next(), fields.next(), fields.next()) {
+            (Some(x), Some(y), Some(name)) => !names.contains(name) && !x.parse().ok().zip(y.parse().ok()).is_some_and(|p| cells.contains(&p)),
+            _ => true, // the "#cell" header
+        }
+    };
+    let mut out: String = text.lines().filter(kept).map(|l| format!("{l}\n")).collect();
+    for (name, (x, y)) in moved.iter().copied() {
+        out.push_str(&format!("{x}\t{y}\t{name}\n"));
+    }
+    Ok(out)
+}
+
 /// Append newly created icon positions while leaving every existing saved cell intact (including off-screen ones).
 /// `stale`: a new item's name whose saved cell belongs to a deleted file.
 fn add_positions_text(text: &str, entries: &[(String, (i32, i32))], stale: Option<&str>) -> io::Result<Option<String>> {
@@ -259,6 +280,14 @@ impl Store {
         let Some(text) = self.current()? else { return Ok(()) };
         if let Some(updated) = add_positions_text(&text, entries, stale)? { self.persist(&updated)?; }
         Ok(())
+    }
+
+    /// Saves where icons were moved to. The file before and after, for undo; None: nothing is saved yet.
+    pub(super) fn move_positions(&self, moved: &[(String, (i32, i32))]) -> io::Result<Option<(String, String)>> {
+        let Some(old) = self.current()? else { return Ok(None) };
+        let new = moved_positions_text(&old, moved)?;
+        if new != old { self.persist(&new)?; }
+        Ok(Some((old, new)))
     }
 
     pub(super) fn arrange(&self) -> io::Result<()> {

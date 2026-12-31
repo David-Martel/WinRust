@@ -183,7 +183,7 @@ pub(crate) fn set_opt(o: Opt, v: u32) {
         if !bar.is_null() { unsafe { PostMessageW(bar, DIM_CHANGED, 0, 0); } }
     }
     let f = appdata_file(OPTS[o as usize].1);
-    let _ = if v == 0 { winrust_common::user_fs::remove_file(f) } else { winrust_common::user_fs::write(f, v.to_string()) };
+    let _ = if v == 0 { winrust_common::user_fs::remove_file(f) } else { winrust_common::user_fs::write_atomic(f, v.to_string()) };
     sync_glass_opt(o, v);
     if matches!(o, Opt::NoDeviceBattery) { devbat::on_opt_change(v != 0); }
     if matches!(o, Opt::StartProgram) { start_program::forget(); }
@@ -255,7 +255,7 @@ pub(super) fn stamp(name: &str) {
         all.truncate(200);
         m.extend(all);
     }
-    let _ = winrust_common::user_fs::write(appdata_file("topbar-recent.txt"), m.iter().map(|(k, n)| format!("{k}\t{n}\n")).collect::<String>());
+    let _ = winrust_common::user_fs::write_atomic(appdata_file("topbar-recent.txt"), m.iter().map(|(k, n)| format!("{k}\t{n}\n")).collect::<String>());
     RECENT_GEN.fetch_add(1, Relaxed);
 }
 
@@ -330,5 +330,32 @@ mod tests {
         assert_eq!(resolve_island_rest(None, Some(0), Some(1)), ISLAND_REST_PILL);
         assert_eq!(resolve_island_rest(None, Some(0), None), ISLAND_REST_LINE);
         assert_eq!(resolve_island_rest(None, None, None), ISLAND_REST_LINE);
+    }
+}
+
+#[cfg(test)]
+mod saved_tests {
+    use super::*;
+
+    // A settings file is replaced, never truncated and written again: a full disk or a crash in between lost the settings.
+    #[test]
+    fn no_settings_file_is_written_in_place() {
+        fn look(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    look(&path, found);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    let in_place = concat!("user_fs::", "write(");
+                    // a temp file that is renamed over the old one afterwards is fine
+                    let hits = text.lines().filter(|l| l.contains(in_place) && !l.contains("write(&tmp,"));
+                    found.extend(hits.map(|l| format!("{}: {}", path.display(), l.trim())));
+                }
+            }
+        }
+        let mut found = Vec::new();
+        look(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
+        assert!(found.is_empty(), "use user_fs::write_atomic: {found:#?}");
     }
 }

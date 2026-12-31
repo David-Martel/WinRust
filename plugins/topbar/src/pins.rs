@@ -97,7 +97,7 @@ fn list_manager(file: &std::path::Path, unpin: bool) -> bool {
     }
     let mut text: String = text.lines().filter(|l| *l != file_manager::UNPINNED).map(|l| format!("{l}\n")).collect();
     if unpin { text.push_str(file_manager::UNPINNED); text.push('\n'); }
-    file.parent().is_some_and(|d| winrust_common::user_fs::create_dir_all(d).is_ok()) && winrust_common::user_fs::write(file, text).is_ok()
+    file.parent().is_some_and(|d| winrust_common::user_fs::create_dir_all(d).is_ok()) && winrust_common::user_fs::write_atomic(file, text).is_ok()
 }
 
 /// Adds an app to the unpinned list, unless the list cannot be read: writing it would forget every other unpinned app.
@@ -105,7 +105,7 @@ fn list_unpinned(file: &std::path::Path, key: &(String, String)) {
     let Ok(mut t) = winrust_common::style::read_or_missing(file) else { return };
     t.push_str(&key_line(key));
     t.push('\n');
-    let _ = winrust_common::user_fs::write(file, t);
+    let _ = winrust_common::user_fs::write_atomic(file, t);
 }
 
 pub(super) unsafe fn unpin(i: usize) {
@@ -169,7 +169,7 @@ fn free_pin_file(name: &str) -> Option<PathBuf> {
 fn forget_unpinned(key: &(String, String)) {
     let line = key_line(key);
     if let Ok(t) = std::fs::read_to_string(unpinned_file()) {
-        let _ = winrust_common::user_fs::write(unpinned_file(), t.lines().filter(|l| *l != line).map(|l| format!("{l}\n")).collect::<String>());
+        let _ = winrust_common::user_fs::write_atomic(unpinned_file(), t.lines().filter(|l| *l != line).map(|l| format!("{l}\n")).collect::<String>());
     }
 }
 
@@ -393,5 +393,27 @@ mod tests {
         let mut files = vec![1, 2];
         unique_by_key(&mut files, |_| (String::new(), String::new()));
         assert_eq!(files, [1, 2]);
+    }
+}
+
+#[cfg(test)]
+mod replace_tests {
+    use super::*;
+
+    // Held open without delete sharing, the list cannot be replaced: what it held stays whole.
+    #[test]
+    fn a_failed_write_keeps_the_old_unpinned_list() {
+        let dir = std::env::temp_dir().join(format!("topbar-unpinned-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("topbar-unpinned.txt");
+        std::fs::write(&file, "old\n").unwrap();
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 3).open(&file).unwrap();
+        assert!(!list_manager(&file, true), "the failure is told");
+        list_unpinned(&file, &("app.exe".into(), String::new()));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "old\n");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file is left");
+        drop(held);
+        assert!(list_manager(&file, true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

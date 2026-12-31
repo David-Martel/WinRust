@@ -39,7 +39,7 @@ pub(super) fn copy_into(appdata: &Path, src: &Path) -> std::io::Result<PathBuf> 
             let _ = std::fs::remove_file(dir.join(format!("{MANAGED_STEM}.{other}")));
         }
     }
-    std::fs::write(appdata.join(PATH_FILE), dest.to_string_lossy().as_bytes())?;
+    winrust_common::style::write_atomic_bytes(&appdata.join(PATH_FILE), dest.to_string_lossy().as_bytes())?;
     Ok(dest)
 }
 

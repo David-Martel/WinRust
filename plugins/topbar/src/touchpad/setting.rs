@@ -189,7 +189,7 @@ mod live {
         fn drop(&mut self) {
             write_windows(self.0);
             match &self.1 {
-                Some(text) => { let _ = winrust_common::user_fs::write(backup_file(), text); }
+                Some(text) => { let _ = winrust_common::user_fs::write_atomic(backup_file(), text); }
                 None => { let _ = winrust_common::user_fs::remove_file(backup_file()); }
             }
             unsafe { tell_explorer(); }
@@ -291,7 +291,7 @@ mod live {
 
             // a leftover temporary file from a kill during the backup's write changes nothing
             assert!(write_windows(user));
-            winrust_common::user_fs::write(backup_file().with_extension("tmp"), "Three").unwrap();
+            winrust_common::user_fs::write_atomic(backup_file().with_extension("tmp"), "Three").unwrap();
             assert!(take_over(user, w));
             assert_eq!(saved_backup(), Some(Backup { user, settled: true }));
             give_back();
