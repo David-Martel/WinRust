@@ -93,7 +93,7 @@ fn quick_menu(h: HWND, paths: &[PathBuf], kinds: &[Kind], extra: &[(u32, &str)],
         add(MENU_COPY, "\u{E8C8}", t!("Копировать", "Copy", ar: "نسخ", ja: "コピー", pt: "Copiar", zh: "复制", es: "Copiar", de: "Kopieren", fr: "Copier", tr: "Kopyala", tw: "複製", uk: "Копіювати", pl: "Kopiuj"));
         add(MENU_COPY_PATH, "\u{E71B}", copy_path_label());
         let share_entries = share::append_submenu(m, paths, kinds.iter().all(|&k| k == Kind::File));
-        let goto_entries = goto::append_submenu(m, paths, None);
+        let goto_entries = goto::append_submenu(m, paths, None, matches!(kinds, [Kind::Folder]));
         if shortcut {
             add(MENU_SHORTCUT, "\u{E71B}", create_shortcut_label()); // Windows' own is in the long menu only (#1888)
             add(MENU_SHORTCUT_DESKTOP, "\u{E71B}", send_to_desktop_label());

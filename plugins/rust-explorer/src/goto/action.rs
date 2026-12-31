@@ -42,7 +42,7 @@ pub fn execute(h: HWND, id: u32, entries: &[GotoEntry], selection: &[PathBuf]) -
         GotoAction::Open(item) => open_item(h, item),
         GotoAction::CopyTo(dest) => transfer_to(h, selection, dest, false),
         GotoAction::MoveTo(dest) => transfer_to(h, selection, dest, true),
-        GotoAction::AddPath { path, group } => { let _ = append_bookmark(path, group); }
+        GotoAction::AddPath { path, group, folder } => { let _ = append_bookmark(path, group, *folder); }
         GotoAction::OpenConfig => open_config_file(h),
     }
     true
@@ -50,12 +50,13 @@ pub fn execute(h: HWND, id: u32, entries: &[GotoEntry], selection: &[PathBuf]) -
 
 /// How a Goto entry is opened. `Behind`: on a share or slow drive, where the window thread must not ask first.
 #[derive(Debug, PartialEq)]
-enum Opens { Missing, Folder, FolderBehind, Run, RunBehind }
+enum Opens { Missing, Folder, FolderBehind, Run, RunBehind, AskBehind }
 
 fn opens(kind: ItemKind, volume: Volume, is_dir: impl FnOnce() -> bool) -> Opens {
     match (kind, volume.slow()) {
         (ItemKind::Folder, true) => Opens::FolderBehind,
         (ItemKind::Folder, false) => if is_dir() { Opens::Folder } else { Opens::Missing },
+        (ItemKind::File, true) => Opens::AskBehind, // by its name only: it may be a dotted folder
         (_, true) => Opens::RunBehind,
         (_, false) => Opens::Run,
     }
@@ -67,36 +68,51 @@ fn not_found(h: HWND, target: &str) {
 }
 
 fn open_item(h: HWND, item: &GotoItem) {
-    let path = PathBuf::from(&item.target);
+    let path: PathBuf = Path::new(&item.target).components().collect(); // without a closing slash
+    let new_tab = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
     let way = opens(item.kind, location::of(&path), || path.is_dir());
     match way {
         Opens::Missing => not_found(h, &item.target),
-        Opens::Folder | Opens::FolderBehind => {
-            if desk() {
-                if let Ok(exe) = env::current_exe() { let _ = std::process::Command::new(exe).arg(&path).spawn(); }
-            } else if unsafe { GetKeyState(VK_CONTROL as i32) } < 0 {
-                tab_open(path);
-                let idx = ST.with_borrow(|st| st.tabs.len().saturating_sub(1));
-                tab_select(h, idx);
-            } else if way == Opens::Folder {
-                load(h, path);
-            } else if item.target.starts_with(r"\\") {
-                open_path(h, path); // connects on a worker, with the login box if the share wants one
-            } else {
-                go(h, path); // read on a worker; what cannot be read is said then
-            }
-        }
+        Opens::Folder | Opens::FolderBehind => open_folder(h, path, way, new_tab),
         Opens::Run => launch(h, item, &path, 0),
-        Opens::RunBehind => {
-            // no thread per click behind a share that does not answer
-            if reach::known(&path) == Some(reach::Reach::No) { return warn(h, &reach::marked(&item.target, Some(reach::Reach::No))); }
-            let (hw, item) = (h as usize, item.clone()); // HWND is not Send
-            std::thread::spawn(move || {
-                let _com = unsafe { ComGuard::init_sta() };
-                launch(hw as HWND, &item, &path, SEE_MASK_NOASYNC); // this thread ends right after
+        Opens::RunBehind => run_behind(h, item.clone(), path),
+        Opens::AskBehind => {
+            let (hw, item, asked) = (h as isize, item.clone(), path.clone());
+            reach::check(&asked, |p| p.is_dir(), move |there| {
+                let _ = wm::THEN.post(hw, Box::new(move |h| match there {
+                    Some(true) => open_folder(h, path, Opens::FolderBehind, new_tab),
+                    Some(false) => run_behind(h, item, path),
+                    None => warn(h, &reach::marked(&item.target, Some(reach::Reach::No))),
+                }));
             });
         }
     }
+}
+
+fn open_folder(h: HWND, path: PathBuf, way: Opens, new_tab: bool) {
+    if desk() {
+        if let Ok(exe) = env::current_exe() { let _ = std::process::Command::new(exe).arg(&path).spawn(); }
+    } else if new_tab {
+        tab_open(path);
+        let idx = ST.with_borrow(|st| st.tabs.len().saturating_sub(1));
+        tab_select(h, idx);
+    } else if way == Opens::Folder {
+        load(h, path);
+    } else if path.as_os_str().to_string_lossy().starts_with(r"\\") {
+        open_path(h, path); // connects on a worker, with the login box if the share wants one
+    } else {
+        go(h, path); // read on a worker; what cannot be read is said then
+    }
+}
+
+fn run_behind(h: HWND, item: GotoItem, path: PathBuf) {
+    // no thread per click behind a share that does not answer
+    if reach::known(&path) == Some(reach::Reach::No) { return warn(h, &reach::marked(&item.target, Some(reach::Reach::No))); }
+    let hw = h as usize; // HWND is not Send
+    std::thread::spawn(move || {
+        let _com = unsafe { ComGuard::init_sta() };
+        launch(hw as HWND, &item, &path, SEE_MASK_NOASYNC); // this thread ends right after
+    });
 }
 
 fn launch(h: HWND, item: &GotoItem, path: &Path, mask: u32) {
@@ -161,7 +177,7 @@ mod tests {
         for volume in [Volume::Program, Volume::Network] {
             let never = || -> bool { panic!("asked on the window thread") };
             assert_eq!(opens(ItemKind::Folder, volume, never), Opens::FolderBehind);
-            assert_eq!(opens(ItemKind::File, volume, never), Opens::RunBehind);
+            assert_eq!(opens(ItemKind::File, volume, never), Opens::AskBehind);
             assert_eq!(opens(ItemKind::App, volume, never), Opens::RunBehind);
         }
         assert_eq!(opens(ItemKind::Folder, Volume::Local, || false), Opens::Missing);

@@ -22,7 +22,7 @@ pub enum GotoAction {
     Open(GotoItem),
     CopyTo(PathBuf),
     MoveTo(PathBuf),
-    AddPath { path: PathBuf, group: Vec<String> },
+    AddPath { path: PathBuf, group: Vec<String>, folder: bool },
     OpenConfig,
 }
 
@@ -68,12 +68,14 @@ fn quick_access_entries() -> Vec<(String, &'static str, PathBuf)> {
 fn favorite_folders(custom: &[GotoItem], qa: &[(String, &'static str, PathBuf)]) -> Vec<(String, PathBuf)> {
     let mut out: Vec<(String, PathBuf)> = Vec::new();
     let mut push_unique = |label: String, path: PathBuf| {
-        let norm = normalize_path(&path);
+        let norm: PathBuf = normalize_path(&path).components().collect(); // without a closing slash
         // a target on a share or slow drive is listed unasked, and stays: this runs on the window thread
         if reach::listed(location::of(&norm), || norm.is_dir()) && !out.iter().any(|(_, e)| pins::same_path(e, &norm)) { out.push((label, norm)); }
     };
     for it in custom {
-        if it.kind == ItemKind::Folder {
+        // on a share or slow drive "a file" is read off the name: a dotted folder saved without a slash stays a destination
+        // (the copy asks whether it is a folder)
+        if it.kind == ItemKind::Folder || (it.kind == ItemKind::File && location::of(Path::new(&it.target)).slow()) {
             let lbl = if it.group.is_empty() { it.label.clone() } else { format!("{} / {}", it.group.join(" / "), it.label) };
             push_unique(lbl, PathBuf::from(&it.target));
         }
@@ -117,7 +119,7 @@ unsafe fn append_transfer_submenus(sub: HMENU, alloc: &mut MenuAlloc, selection:
     unsafe { menu::sep(sub) };
 }
 
-unsafe fn append_group_submenu(parent: HMENU, alloc: &mut MenuAlloc, node: &GroupNode, path: &[String], add_target: Option<&(PathBuf, bool)>) {
+unsafe fn append_group_submenu(parent: HMENU, alloc: &mut MenuAlloc, node: &GroupNode, path: &[String], add_target: Option<&(PathBuf, bool, bool)>) {
     let gsub = unsafe { CreatePopupMenu() };
     for it in &node.items {
         if let Some(id) = alloc.alloc(GotoAction::Open(it.clone())) {
@@ -130,8 +132,8 @@ unsafe fn append_group_submenu(parent: HMENU, alloc: &mut MenuAlloc, node: &Grou
         unsafe { append_group_submenu(gsub, alloc, child, &child_path, add_target) };
     }
     let has_content = !node.items.is_empty() || !node.children.is_empty();
-    if let Some((target_path, is_cur_dir)) = add_target {
-        if let Some(id) = alloc.alloc(GotoAction::AddPath { path: target_path.clone(), group: path.to_vec() }) {
+    if let Some((target_path, is_cur_dir, folder)) = add_target {
+        if let Some(id) = alloc.alloc(GotoAction::AddPath { path: target_path.clone(), group: path.to_vec(), folder: *folder }) {
             if has_content { unsafe { menu::sep(gsub) }; }
             unsafe { menu::item(gsub, id, "\u{E710}", add_here_label(*is_cur_dir), false) };
         }
@@ -142,7 +144,7 @@ unsafe fn append_group_submenu(parent: HMENU, alloc: &mut MenuAlloc, node: &Grou
     unsafe { menu::submenu(parent, "\u{E838}", &node.name, gsub) };
 }
 
-unsafe fn append_bookmarks(sub: HMENU, alloc: &mut MenuAlloc, cfg: &GotoConfig, add_target: Option<&(PathBuf, bool)>) {
+unsafe fn append_bookmarks(sub: HMENU, alloc: &mut MenuAlloc, cfg: &GotoConfig, add_target: Option<&(PathBuf, bool, bool)>) {
     let tree = build_tree(cfg);
     if tree.items.is_empty() && tree.children.is_empty() { return; }
     for it in &tree.items {
@@ -181,10 +183,10 @@ unsafe fn append_drives(sub: HMENU, alloc: &mut MenuAlloc) {
     unsafe { menu::submenu(sub, "\u{EDA2}", lbl, dsub) };
 }
 
-unsafe fn append_footer(sub: HMENU, alloc: &mut MenuAlloc, add_target: Option<(PathBuf, bool)>) {
+unsafe fn append_footer(sub: HMENU, alloc: &mut MenuAlloc, add_target: Option<(PathBuf, bool, bool)>) {
     unsafe { menu::sep(sub) };
-    if let Some((target_path, is_cur_dir)) = add_target {
-        if let Some(id) = alloc.alloc(GotoAction::AddPath { path: target_path, group: Vec::new() }) {
+    if let Some((target_path, is_cur_dir, folder)) = add_target {
+        if let Some(id) = alloc.alloc(GotoAction::AddPath { path: target_path, group: Vec::new(), folder }) {
             let lbl = if is_cur_dir {
                 add_here_label(true)
             } else {
@@ -199,13 +201,15 @@ unsafe fn append_footer(sub: HMENU, alloc: &mut MenuAlloc, add_target: Option<(P
     }
 }
 
-pub unsafe fn append_submenu(parent_menu: HMENU, selection: &[PathBuf], cur_dir: Option<&Path>) -> Vec<GotoEntry> {
+/// `folder`: the one selected item is known to be a folder.
+pub unsafe fn append_submenu(parent_menu: HMENU, selection: &[PathBuf], cur_dir: Option<&Path>, folder: bool) -> Vec<GotoEntry> {
     let cfg = load_config();
     let qa = quick_access_entries();
     let favs = favorite_folders(&cfg.items, &qa);
-    let add_target: Option<(PathBuf, bool)> = match selection {
-        [single] if single.is_absolute() && !sh::is_portable(single) => Some((single.clone(), false)),
-        [] => cur_dir.filter(|d| d.is_absolute() && reach::listed(location::of(d), || d.is_dir())).map(|d| (d.to_path_buf(), true)),
+    // the path, whether it is the folder on screen, whether it is a folder
+    let add_target: Option<(PathBuf, bool, bool)> = match selection {
+        [single] if single.is_absolute() && !sh::is_portable(single) => Some((single.clone(), false, folder)),
+        [] => cur_dir.filter(|d| d.is_absolute() && reach::listed(location::of(d), || d.is_dir())).map(|d| (d.to_path_buf(), true, true)),
         _ => None,
     };
 
@@ -224,3 +228,26 @@ pub unsafe fn append_submenu(parent_menu: HMENU, selection: &[PathBuf], cur_dir:
 }
 
 pub fn is_goto_id(id: u32) -> bool { (MENU_GOTO_BASE..=MENU_GOTO_MAX).contains(&id) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::config::{append_bookmark_to_text, parse_config};
+
+    /// "Add folder" on `G:\Projects\v1.2` wrote no slash, and a slow drive's bookmark is judged by its name: it came back
+    /// as a file and was no longer a place to copy to.
+    #[test]
+    fn a_dotted_folder_on_a_share_is_still_a_folder_after_add_save_and_load() {
+        let folder = Path::new(r"\\winrust.invalid\share\v1.2"); // slow by its name; nothing here asks it
+        let offered = |text: &str| favorite_folders(&parse_config(text).items, &[]).into_iter().map(|f| f.1.into_os_string()).collect::<Vec<_>>();
+        let text = append_bookmark_to_text("", &[], folder, true).unwrap();
+        assert_eq!(parse_config(&text).items[0].kind, ItemKind::Folder, "{text}");
+        assert_eq!(parse_config(&text).items[0].label, "v1.2");
+        assert_eq!(offered(&text), [folder.as_os_str()]);
+        assert!(append_bookmark_to_text(&text, &[], folder, true).is_none(), "added twice");
+        // saved without the slash by an earlier build: still offered, and not added a second time
+        let old = "v1.2 = \\\\winrust.invalid\\share\\v1.2\r\n";
+        assert_eq!(offered(old), [folder.as_os_str()]);
+        assert!(append_bookmark_to_text(old, &[], folder, true).is_none());
+    }
+}
