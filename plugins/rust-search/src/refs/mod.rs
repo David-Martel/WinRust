@@ -1,21 +1,21 @@
 //! ReFS volume indexing, live directory watching, and snapshot persistence.
 use crate::*;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use windows_sys::Win32::System::Threading::INFINITE;
 
+mod follow;
+mod pace;
 mod tracker;
 mod walk;
 mod watch;
 
 pub(crate) use walk::scan_drive;
+use pace::Pace;
 use tracker::RefsTracker;
-use watch::{DirWatch, WatchEvent};
+use watch::DirWatch;
 
 /// Distinct snapshot `jid` marker for ReFS walk indexes so NTFS and ReFS snapshots never cross-load.
 pub(crate) const REFS_JID: u64 = u64::from_le_bytes(*b"REFSWALK");
 pub(crate) const REFS_SAVE_STEP: i64 = 256;
-const REFS_GATHER: Duration = Duration::from_millis(200);
-const OVERFLOW_SETTLE: Duration = Duration::from_secs(2);
 
 pub(crate) fn unsupported_fs_error(drive: char) -> String {
     winrust_common::tf!(
@@ -56,7 +56,7 @@ pub(crate) fn start_service(drive: char) -> Result<(Arc<Mutex<Shared>>, bool, us
         Some((idx, usn)) => (idx, usn, true, None),
         None => {
             // Arm the directory watcher BEFORE scanning so changes during the walk are buffered.
-            let watch = DirWatch::open_drive(drive).map_err(|e| format!("cannot watch {drive}:\\ (error {e})"))?;
+            let watch = DirWatch::open_drive(drive, pace::WATCH_BYTES).map_err(|e| format!("cannot watch {drive}:\\ (error {e})"))?;
             let mut idx = walk::scan_drive_bg(drive)?;
             idx.current = true;
             (idx, 0, false, Some(watch))
@@ -73,71 +73,25 @@ pub(crate) fn start_service(drive: char) -> Result<(Arc<Mutex<Shared>>, bool, us
     Ok((sh, loaded, count))
 }
 
-fn rescan_drive(drive: char, sh: &Mutex<Shared>) -> Result<(DirWatch, RefsTracker), String> {
-    let watch = DirWatch::open_drive(drive).map_err(|e| format!("cannot watch {drive}:\\ (error {e})"))?;
-    let mut idx = walk::scan_drive_bg(drive)?;
-    idx.current = true;
-    let tracker = RefsTracker::from_index(&idx);
-    {
-        let mut g = lock(sh);
-        let usn = g.usn.saturating_add(REFS_SAVE_STEP);
-        *g = Shared { idx, jid: REFS_JID, usn, saved: None };
-    }
-    save(drive, sh);
-    Ok((watch, tracker))
-}
-
-fn follow_watch(sh: &Mutex<Shared>, watch: &mut DirWatch, tracker: &mut RefsTracker) -> bool {
-    loop {
-        match watch.recv(INFINITE) {
-            WatchEvent::Changes(mut batch) => {
-                // Drain any already-queued batches before acquiring the index lock without dropping overflow/error.
-                let mut post = None;
-                while batch.len() < 16_384 {
-                    match watch.recv(0) {
-                        WatchEvent::Changes(more) => batch.extend(more),
-                        WatchEvent::Timeout => break,
-                        other => {
-                            post = Some(other);
-                            break;
-                        }
-                    }
-                }
-                if !batch.is_empty() {
-                    let mut g = lock(sh);
-                    let applied = tracker.apply(&mut g.idx, &batch);
-                    g.usn = g.usn.saturating_add(applied as i64);
-                    g.idx.current = true;
-                }
-                match post {
-                    Some(WatchEvent::Overflow) => return true,
-                    Some(WatchEvent::Error(err)) => {
-                        eprintln!("watch error on ReFS volume (error {err}); rebuilding the index");
-                        return false;
-                    }
-                    _ => thread::sleep(REFS_GATHER),
-                }
-            }
-            WatchEvent::Timeout => {}
-            WatchEvent::Overflow => return true, // settle briefly, then rescan
-            WatchEvent::Error(err) => {
-                eprintln!("watch error on ReFS volume (error {err}); rebuilding the index");
-                return false;
-            }
-        }
-    }
+/// Walks the drive again with a new watch armed first. The third value: that watch lost events during the walk.
+fn rescan_drive(drive: char, sh: &Mutex<Shared>, tracker: Option<RefsTracker>, pace: &mut Pace) -> Result<(DirWatch, RefsTracker, bool), String> {
+    let mut watch = DirWatch::open_drive(drive, pace.watch_bytes()).map_err(|e| format!("cannot watch {drive}:\\ (error {e})"))?;
+    let t0 = Instant::now();
+    let (tracker, lost) = follow::walk_into(sh, &mut watch, tracker, || walk::scan_drive_bg(drive))?;
+    pace.walked(t0.elapsed());
+    Ok((watch, tracker, lost))
 }
 
 fn maintain(drive: char, sh: Arc<Mutex<Shared>>, mut watch: Option<DirWatch>, mut rescan_now: bool) {
-    let mut backoff = 15u64;
+    let (mut backoff, mut lost, mut pace) = (15u64, false, Pace::default());
     let mut tracker = if !rescan_now { Some(RefsTracker::from_index(&lock(&sh).idx)) } else { None };
     loop {
         if rescan_now {
+            drop(watch.take()); // the walk arms its own
             loop {
-                match rescan_drive(drive, &sh) {
-                    Ok((w, tr)) => {
-                        watch = Some(w);
-                        tracker = Some(tr);
+                match rescan_drive(drive, &sh, tracker.take(), &mut pace) {
+                    Ok((w, tr, missed)) => {
+                        (watch, tracker, lost) = (Some(w), Some(tr), missed);
                         backoff = 15;
                         break;
                     }
@@ -151,29 +105,48 @@ fn maintain(drive: char, sh: Arc<Mutex<Shared>>, mut watch: Option<DirWatch>, mu
         }
         let t0 = Instant::now();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let (Some(w), Some(tr)) = (watch.as_mut(), tracker.as_mut()) else { return false };
-            follow_watch(&sh, w, tr)
+            let (Some(w), Some(tr)) = (watch.as_mut(), tracker.as_mut()) else { return Err(0) };
+            if !lost {
+                follow::until_lost(&sh, w, tr)?;
+            }
+            // Windows does not say where events were lost: the whole drive is walked again, at the pace's leisure.
+            let pause = pace.overflow(t0.elapsed());
+            eprintln!("{}", overflow_line(drive, pause));
+            follow::during_pause(&sh, w, tr, pause)
         }));
-        watch = None;
-        tracker = None;
-        lock(&sh).idx.current = false;
-        match outcome {
-            Ok(true) => {
-                eprintln!("watch overflow on {drive}:; rescanning index");
-                thread::sleep(OVERFLOW_SETTLE);
+        if !matches!(outcome, Ok(Ok(()))) {
+            (watch, tracker) = (None, None);
+            lock(&sh).idx.current = false;
+            match outcome {
+                Ok(Err(err)) => eprintln!("watch error on ReFS volume (error {err}); rebuilding the index"),
+                _ => lock(&sh).saved = Some(i64::MAX), // half a change may be in it: not written to disk, walked again below
             }
-            Ok(false) => {
-                backoff = next_backoff(backoff, t0.elapsed());
-                thread::sleep(Duration::from_secs(backoff));
-            }
-            Err(_) => {
-                lock(&sh).saved = Some(i64::MAX);
-                backoff = next_backoff(backoff, t0.elapsed());
-                thread::sleep(Duration::from_secs(backoff));
-            }
+            backoff = next_backoff(backoff, t0.elapsed());
+            thread::sleep(Duration::from_secs(backoff));
         }
         rescan_now = true;
     }
+}
+
+fn overflow_line(drive: char, pause: Duration) -> String {
+    winrust_common::tf!(
+        "изменения на {drive}: пришли не все; диск будет просмотрен заново через {} с",
+        "watch overflow on {drive}:; the drive is walked again in {} s",
+        ar: "فاتت تغييرات على {drive}:؛ سيعاد فحص القرص بعد {} ث",
+        zh: "{drive}: 的更改通知溢出；{} 秒后重新扫描该盘",
+        ja: "{drive}: の変更通知があふれました。{} 秒後にドライブを再走査します",
+        pt: "Alterações perdidas em {drive}:; a unidade será percorrida de novo em {} s",
+        cs: "Změny na {drive}: se nevešly; disk se projde znovu za {} s",
+        de: "Änderungen auf {drive}: gingen verloren; das Laufwerk wird in {} s erneut durchsucht",
+        fr: "Modifications perdues sur {drive}: ; le lecteur sera reparcouru dans {} s",
+        tr: "{drive}: değişiklik kuyruğu taştı; sürücü {} sn sonra yeniden taranacak",
+        ko: "{drive}: 변경 알림이 넘쳤습니다. {}초 후 드라이브를 다시 검색합니다",
+        tw: "{drive}: 的變更通知溢位；{} 秒後重新掃描磁碟機",
+        uk: "зміни на {drive}: надійшли не всі; диск буде переглянуто знову через {} с",
+        es: "se perdieron cambios en {drive}:; la unidad se recorrerá de nuevo en {} s",
+        pl: "utracono zmiany na {drive}:; dysk zostanie przejrzany ponownie za {} s",
+        pause.as_secs()
+    )
 }
 
 #[cfg(test)]
