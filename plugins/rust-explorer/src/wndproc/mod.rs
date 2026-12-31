@@ -228,9 +228,10 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             }
             wm::WM_SHELL_SELECT => { keep_open(h); shell_select(h as isize, wm::SHELL_SELECT.take(wp)); 0 }
             wm::WM_DROP_TRANSFER => { actions::run_drop(h, wm::DROP_TRANSFER.take(wp)); 0 }
-            wm::WM_SHELL_TRANSFER => { actions::finish_shell_transfer(h, wm::SHELL_TRANSFER.take(wp)); 0 }
+            wm::WM_SHELL_TRANSFER => { ui::space_changed(); actions::finish_shell_transfer(h, wm::SHELL_TRANSFER.take(wp)); 0 }
             WM_JOB => {
                 let done = wm::JOB.take(wp);
+                ui::space_changed(); // our copy or delete moved free space: a cloud is asked for it now, not in a minute
                 if done.invalidate_undo { record_unsupported(); }
                 if let Some(undo) = done.undo { arrived(&undo); record(undo); }
                 actions::finish_job_transfer(h, done.err.is_none() && !jobs::last_cancelled());
@@ -287,6 +288,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
             WM_CLIPBOARDUPDATE => { PostMessageW(h, wm::WM_CLIPCUE, 0, 0); 0 }
             wm::WM_CLIPCUE => { clipcue::refresh(); 0 }
             wm::WM_SHELL_BADGES => { crate::shell_badges::changed(h, wp, lp); 0 }
+            wm::WM_DRIVE => { ui::drive_answered(wm::DRIVE.take(wp)); 0 }
             wm::WM_PORTABLE_DEVICES => { let (scan_id, result) = wm::PORTABLE_DEVICES.take(wp); ui::on_portable_devices(h, scan_id, result); 0 }
             desk::SPAWN_WORKERW if desk() => { desk::spawn_workerw(h); 0 }
             WM_TIMER => events::on_timer(h, wp).unwrap_or_else(|| DefWindowProcW(h, m, wp, lp)),

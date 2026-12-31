@@ -177,9 +177,14 @@ pub fn desktop_dirs() -> Vec<PathBuf> {
 }
 
 /// A known folder where Windows says it is (it may be moved to another drive).
-pub fn known_dir(id: &GUID) -> Option<PathBuf> {
+pub fn known_dir(id: &GUID) -> Option<PathBuf> { known_dir_flagged(id, KF_FLAG_DEFAULT) }
+
+/// The path alone: Windows does not look whether the folder is there, which for one on a share or a cloud can take long.
+pub fn known_dir_unasked(id: &GUID) -> Option<PathBuf> { known_dir_flagged(id, KF_FLAG_DONT_VERIFY) }
+
+fn known_dir_flagged(id: &GUID, flags: KNOWN_FOLDER_FLAG) -> Option<PathBuf> {
     unsafe {
-        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None).ok()?;
+        let p = SHGetKnownFolderPath(id, flags, None).ok()?;
         let s = p.to_string().ok();
         CoTaskMemFree(Some(p.0 as *const c_void));
         s.map(PathBuf::from)
