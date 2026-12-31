@@ -1,6 +1,6 @@
 //! Battery, power plan and drive space: documented Win32 calls (GetSystemPowerStatus, powrprof, GetDiskFreeSpaceExW) and
 //! the battery driver (`winrust_common::battery`).
-use std::{ptr::{null, null_mut}, sync::Mutex, time::{Duration, Instant}};
+use std::{ptr::{null, null_mut}, sync::{Mutex, atomic::{AtomicBool, Ordering::{Acquire, Release}}}, time::{Duration, Instant}};
 use winrust_common::battery::Reading;
 use windows_sys::{
     Win32::{Foundation::*, Storage::FileSystem::*, System::Power::*},
@@ -43,14 +43,32 @@ pub fn battery_text() -> String {
     battery(s.ACLineStatus, s.BatteryFlag, s.BatteryLifePercent)
 }
 
-/// The driver's own reading, asked at most every 20 s: the page is drawn far more often, and the firmware answers.
+/// The last reading and when it was taken, and whether a thread is taking the next one.
+struct Cache { last: Mutex<Option<(Instant, Option<Reading>)>>, busy: AtomicBool }
+
+impl Cache {
+    const fn new() -> Self { Self { last: Mutex::new(None), busy: AtomicBool::new(false) } }
+
+    /// The last reading, at once. One older than 20 s is taken again on a thread of its own: the firmware answers, and the page
+    /// is drawn on the window's thread. The page reads itself again every 4 s and then shows it.
+    fn get(&'static self, read: fn() -> Option<Reading>) -> Option<Reading> {
+        let last = *self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if last.is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(20)) && !self.busy.swap(true, Acquire) {
+            let started = std::thread::Builder::new().spawn(move || {
+                let r = read(); // no lock is held while the driver answers
+                *self.last.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), r));
+                self.busy.store(false, Release);
+            });
+            if started.is_err() { self.busy.store(false, Release); }
+        }
+        last.and_then(|(_, r)| r)
+    }
+}
+
+/// What the battery driver said last; `None` until it has answered once.
 fn driver() -> Option<Reading> {
-    static LAST: Mutex<Option<(Instant, Option<Reading>)>> = Mutex::new(None);
-    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((at, r)) = *last && at.elapsed() < Duration::from_secs(20) { return r; }
-    let r = winrust_common::battery::read();
-    *last = Some((Instant::now(), r));
-    r
+    static CACHE: Cache = Cache::new();
+    CACHE.get(winrust_common::battery::read)
 }
 
 /// The battery's voltage shows that Windows' percentage is wrong.
@@ -346,6 +364,23 @@ mod tests {
         assert_eq!(size(2 << 40), "2.00 TB");
         assert_eq!((size(1 << 30), size(12 << 20)), ("1.0 GB".into(), "12.0 MB".into()));
         assert_eq!((size(1500), size(1), size(0)), ("2 KB".into(), "1 KB".into(), "0 KB".into()));
+    }
+
+    /// A slow driver must not hold up the window: the caller gets what is known, and one thread asks.
+    #[test]
+    fn a_slow_driver_is_asked_beside_the_window() {
+        static CACHE: Cache = Cache::new();
+        static ASKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        fn slow() -> Option<Reading> {
+            ASKED.fetch_add(1, Release);
+            std::thread::sleep(Duration::from_millis(400));
+            Some(Reading { cycles: 7, ..Default::default() })
+        }
+        let start = Instant::now();
+        for _ in 0..50 { assert_eq!(CACHE.get(slow), None); }
+        assert!(start.elapsed() < Duration::from_millis(300), "{:?}", start.elapsed());
+        while CACHE.busy.load(Acquire) && start.elapsed() < Duration::from_secs(20) { std::thread::sleep(Duration::from_millis(10)); }
+        assert_eq!((CACHE.get(slow).map(|r| r.cycles), ASKED.load(Acquire)), (Some(7), 1));
     }
 
     #[test]
