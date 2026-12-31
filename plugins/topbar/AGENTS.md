@@ -69,7 +69,7 @@ The taskbar replacement. `main.rs` declares modules, Win+X tables, and `main`, w
 | `lang.rs` | the keyboard layout button |
 | `launch.rs` | starting our other programs and media keys. |
 | `layout_state.rs` | layout structs, drag/slide state, shell hook helpers, and attention blink state. |
-| `link.rs` | Which network icon the bar shows: the connection in use, not just any adapter that happens to be connected. Pu |
+| `link.rs` | Selects the network icon. [The route reader](src/status/wifi/route.rs) checks for a live Ethernet uplink behind Hyper-V. [The repaint key](src/events.rs) tracks route changes even when Wi-Fi stays connected. |
 | `lowbat.rs` | The low battery notice while Explorer (which shows Windows' own) is not there: once at 15 % and once at 10 % in a discharge. With Explorer too: one notice when the battery loses 10 points on the charger |
 | `bat_doubt.rs` | "?" instead of the percentage, and one notice, when the pack's voltage shows that "empty, plugged in" is wrong (`winrust_common::battery`). Write the charge with `bat_doubt::pct_text` |
 | `mac/anim.rs` | macOS dock periodic tick and bounce animations. |

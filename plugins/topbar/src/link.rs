@@ -9,7 +9,7 @@ pub(crate) enum Link {
     Offline,         // no connection at all
 }
 
-/// Only a physical non-Wi-Fi route can outrank connected Wi-Fi.
+/// Direct routes need a physical adapter. The Windows reader checks Hyper-V uplinks separately.
 pub(crate) fn wired_route(is_wifi: bool, hardware: bool) -> bool {
     hardware && !is_wifi
 }
@@ -17,7 +17,7 @@ pub(crate) fn wired_route(is_wifi: bool, hardware: bool) -> bool {
 /// The icon state for the current connection.
 /// `wifi`: Wi-Fi signal 0..100, -1 when no Wi-Fi interface is connected.
 /// `online`: Windows sees a way to the internet.
-/// `wired`: the interface that carries the default route is a physical non-Wi-Fi adapter.
+/// `wired` includes a Hyper-V switch with a verified Ethernet uplink.
 pub(crate) fn link(wifi: i32, online: bool, wired: bool) -> Link {
     if wired {
         // A cable in use outranks a Wi-Fi adapter that is still connected: Windows' own tray icon shows
