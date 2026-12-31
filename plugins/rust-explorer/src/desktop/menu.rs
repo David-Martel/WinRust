@@ -94,7 +94,7 @@ pub(crate) unsafe fn bg_menu(h: HWND, at: Option<POINT>) {
         custom_terms = terminals::append_bg_items(term);
         menu::submenu(m, "\u{E756}", t!("Терминал", "Terminal", ar: "الوحدة الطرفية", ja: "ターミナル", pt: "Terminal", zh: "在终端中打开", es: "Terminal", de: "Terminal", fr: "Terminal", tr: "Terminal", tw: "在終端機中開啟", uk: "Термінал", pl: "Terminal"), term);
     }
-    let goto_entries = goto::append_submenu(m, &[], Some(&dir));
+    let goto_entries = goto::append_submenu(m, &[], Some(&dir), false);
     menu::sep(m);
     if !desk() {
         let sort = CreatePopupMenu();

@@ -38,7 +38,7 @@ pub struct ShareEntry {
     pub sep_before: bool,
 }
 
-pub fn build_entries(paths: &[PathBuf]) -> Vec<ShareEntry> {
+pub fn build_entries(paths: &[PathBuf], files: bool) -> Vec<ShareEntry> {
     let cfg = load_config();
     let mut out = Vec::new();
     let mut next_id = MENU_SHARE_BASE;
@@ -56,7 +56,8 @@ pub fn build_entries(paths: &[PathBuf]) -> Vec<ShareEntry> {
         false,
     );
 
-    if !paths.is_empty() && paths.iter().all(|p| p.is_file()) {
+    // `files`: the caller knows without asking a share or slow drive
+    if !paths.is_empty() && files {
         if let Some(c) = cloud::detect(paths) { push("\u{E753}", c.name.clone(), ShareKind::Cloud(c), false); }
         if let Some(tg) = detect_telegram() { push("\u{E724}", "Telegram".into(), ShareKind::Telegram(tg), false); }
     }
@@ -77,8 +78,8 @@ pub fn build_entries(paths: &[PathBuf]) -> Vec<ShareEntry> {
     out
 }
 
-pub unsafe fn append_submenu(parent_menu: HMENU, paths: &[PathBuf]) -> Vec<ShareEntry> {
-    let entries = build_entries(paths);
+pub unsafe fn append_submenu(parent_menu: HMENU, paths: &[PathBuf], files: bool) -> Vec<ShareEntry> {
+    let entries = build_entries(paths, files);
     if entries.is_empty() { return entries; }
     let sub = unsafe { CreatePopupMenu() };
     for e in &entries {

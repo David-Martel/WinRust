@@ -6,6 +6,7 @@ pub(crate) use events::dispatch_loop_key;
 pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         winrust_common::launch::refresh_env(m, lp);
+        if m == 0x0219 { reach::changed(); } // WM_DEVICECHANGE, the desktop's too
         if !desk() && m != WM_NULL && m == pins::changed_msg() { if wp != h as usize { ui::nav_refresh_pins(); } return 0; }
         if !desk() && m != WM_NULL && m == folders::changed_msg() { if wp != h as usize && !ui::searching() && folders::changed_is(lp, &cur_dir()) { reload_kept(h); } return 0; }
         if !desk() && m == WM_ACTIVATE {
@@ -226,6 +227,7 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
                 }
                 0
             }
+            wm::WM_THEN => { wm::THEN.take(wp)(h); 0 }
             wm::WM_SHELL_SELECT => { keep_open(h); shell_select(h as isize, wm::SHELL_SELECT.take(wp)); 0 }
             wm::WM_DROP_TRANSFER => { actions::run_drop(h, wm::DROP_TRANSFER.take(wp)); 0 }
             wm::WM_SHELL_TRANSFER => { ui::space_changed(); actions::finish_shell_transfer(h, wm::SHELL_TRANSFER.take(wp)); 0 }

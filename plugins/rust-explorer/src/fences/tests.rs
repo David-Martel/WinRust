@@ -387,13 +387,13 @@
         let (x, y, cw, ch) = icon_slot(0, w, sh.scale);
         let on_docs = POINT { x: x + cw / 2, y: y + ch / 2 };
         let got = folder_for_drop(&sh, w, h, on_docs, is_dir).unwrap();
-        assert_eq!(got.0, item_path(&sh, "docs"));
+        assert_eq!(Some(got.0), item_path(&sh, "docs"));
         let px = sc(sh.px());
         assert_eq!((got.1.left, got.1.top), (x + (cw - px) / 2 + px / 2, y + sc(4) + px / 2), "the anchor is the icon graphic's centre");
         assert_eq!((got.1.right - got.1.left, got.1.bottom - got.1.top), (1, 1));
         sh.view = View::List;
         let got = folder_for_drop(&sh, w, h, POINT { x: PAD + 2, y: list_slot(0).0 + 2 }, is_dir).unwrap();
-        assert_eq!(got.0, item_path(&sh, "docs"));
+        assert_eq!(Some(got.0), item_path(&sh, "docs"));
         let (ly, lh) = list_slot(0);
         let (lx, lpx) = (PAD + sc(3), sc(16));
         assert_eq!((got.1.left, got.1.top, got.1.right, got.1.bottom), (lx, ly + (lh - lpx) / 2, lx + lpx, ly + (lh + lpx) / 2), "list mode anchors on the 16 px list icon, not the whole row");

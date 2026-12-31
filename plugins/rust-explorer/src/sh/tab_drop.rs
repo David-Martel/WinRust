@@ -29,7 +29,7 @@ thread_local! { static OVER: std::cell::Cell<Option<(usize, std::time::Instant)>
 
 fn writable_target_dir(dir: &PathBuf) -> bool {
     if crate::no_folder(dir) || crate::zipx::split_zip(dir).is_some() { return false; }
-    dir.is_dir() || (crate::sh::is_portable(dir) && dir.as_os_str() != crate::sh::PORTABLE)
+    crate::reach::maybe_dir(dir) || (crate::sh::is_portable(dir) && dir.as_os_str() != crate::sh::PORTABLE)
 }
 
 impl TabDrop {

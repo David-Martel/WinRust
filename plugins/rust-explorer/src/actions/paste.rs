@@ -1,4 +1,5 @@
 use crate::*;
+use winrust_common::location::{self, Volume};
 use super::warn;
 use super::shell_transfer::{self, AfterTransfer, DropTransfer};
 
@@ -22,7 +23,7 @@ pub(crate) fn defer_job_close(h: HWND) -> bool {
     true
 }
 
-fn at_work() -> bool { jobs::busy() || QUEUED.with_borrow(|q| !q.is_empty()) || shell_transfer::busy() }
+fn at_work() -> bool { jobs::busy() || QUEUED.with_borrow(|q| !q.is_empty()) || shell_transfer::busy() || DECIDING.get() > 0 }
 
 /// CLOSE_TIMER: closes the hidden window after two idle ticks in a row, as WM_JOB comes a moment after the job's end, and
 /// not under a message box about it.
@@ -39,7 +40,7 @@ pub(crate) fn keep_open(h: HWND) {
     if CLOSING.take().is_some() { unsafe { KillTimer(h, CLOSE_TIMER); ShowWindow(h, SW_SHOW); } }
 }
 
-/// Transfers that arrived while a `jobs::copy` was running: one fast job at a time (see `start_transfer`).
+/// A transfer that waits: for the running `jobs::copy` (one fast job at a time), or for a worker to find its route.
 struct Queued {
     paths: Vec<PathBuf>,
     dir: PathBuf,
@@ -59,13 +60,30 @@ thread_local! {
     static ACTIVE_JOB: RefCell<Option<JobMeta>> = const { RefCell::new(None) };
     static CLOSING: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) }; // hidden until the jobs are done: idle ticks seen
     static CUT_PENDING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static DECIDING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; // transfers whose route a worker is finding
 }
 
 /// Our own copier can take `paths` into `dir` directly: no name clash other than the items themselves, and writable.
 fn direct_copy(paths: &[PathBuf], dir: &Path, cut: bool) -> bool {
     // our copier leaves folder links out (no loops): one copied on its own goes to the shell, which copies what it shows
     if !cut && paths.iter().any(|p| jobs::is_folder_link(p)) { return false; }
-    !(cut && paths.iter().all(|p| jobs::same_volume(p, dir))) && jobs::can_fast_copy(paths, dir) && !jobs::clashes(paths, dir) && jobs::writable(dir)
+    !(cut && paths.iter().all(|p| jobs::same_volume(p, dir))) && jobs::can_fast_copy(paths, dir) && !jobs::clashes(paths, dir) && accepts(location::of(dir), || jobs::writable(dir))
+}
+
+/// The destination takes our copier. `writable` creates a file there, so a share or slow drive is not asked: the copy
+/// itself says what it cannot write.
+pub(crate) fn accepts(volume: Volume, writable: impl FnOnce() -> bool) -> bool { volume.slow() || writable() }
+
+/// Whether the route of a transfer is found on a worker: `direct_copy` asks the disk for each item, and with a share or slow
+/// drive on either end each question is a wait.
+fn decides_behind(paths: &[PathBuf], dir: &Path, volume: impl Fn(&Path) -> Volume) -> bool {
+    let mut seen = None; // the items of a selection nearly always share a drive
+    volume(dir).slow() || paths.iter().any(|p| {
+        let drive = p.components().next();
+        if drive == seen { return false; }
+        seen = drive;
+        volume(p).slow()
+    })
 }
 
 /// Starts a copy or move without blocking the UI thread: clean local copies/cross-volume moves use our parallel copier
@@ -80,7 +98,32 @@ pub(crate) fn start_transfer(
     after: AfterTransfer,
     async_drop: Option<u64>,
 ) -> bool {
-    let fast = direct_copy(&paths, &dir, cut);
+    let t = Queued { paths, dir, cut, clipboard, after, async_drop };
+    if !decides_behind(&t.paths, &t.dir, location::of) {
+        let fast = direct_copy(&t.paths, &t.dir, cut);
+        return route(h, fast, t);
+    }
+    DECIDING.set(DECIDING.get() + 1);
+    if clipboard != 0 && cut { CUT_PENDING.set(clipboard); } // a second Ctrl+V meanwhile must not move twice
+    let hw = h as isize;
+    let spawned = std::thread::Builder::new().spawn(move || {
+        let fast = direct_copy(&t.paths, &t.dir, t.cut);
+        let _ = wm::THEN.post(hw, Box::new(move |h| {
+            DECIDING.set(DECIDING.get() - 1);
+            route(h, fast, t);
+            drain_queued(h);
+        }));
+    });
+    if spawned.is_err() {
+        DECIDING.set(DECIDING.get() - 1);
+        sh::end_async_drop(async_drop, false);
+    }
+    spawned.is_ok()
+}
+
+/// `start_transfer` once it is known whether our copier can take it (`fast`).
+fn route(h: HWND, fast: bool, t: Queued) -> bool {
+    let Queued { paths, dir, cut, clipboard, after, async_drop } = t;
     let seq = cut.then_some(clipboard);
     if fast && !jobs::busy() {
         if jobs::copy(h as isize, paths, dir, seq) {
@@ -129,7 +172,7 @@ pub(crate) fn paste(h: HWND, dir: &PathBuf) -> bool {
     let clipboard = clipboard_sequence();
     if shell_transfer::has_clipboard(clipboard) { return true; }
     // this cut is already on its way (the clipboard keeps it until it has arrived)
-    if clipboard != 0 && CUT_PENDING.get() == clipboard && (jobs::busy() || QUEUED.with_borrow(|q| !q.is_empty())) { return true; }
+    if clipboard != 0 && CUT_PENDING.get() == clipboard && (jobs::busy() || DECIDING.get() > 0 || QUEUED.with_borrow(|q| !q.is_empty())) { return true; }
     // shortcut: "cut" on a phone pastes as a copy, the originals stay
     let Some((paths, cut)) = sh::clip_get() else {
         if !sh::has_files() {
@@ -199,11 +242,12 @@ pub(crate) fn cut_arrived(clipboard: u32) {
 
 /// Starts pastes held while another job was running (see `start_transfer`); called when a job finishes.
 pub(crate) fn drain_queued(h: HWND) {
-    if jobs::busy() { return; }
+    // one at a time: a transfer a worker is still judging may be the next to run
+    if jobs::busy() || DECIDING.get() > 0 { return; }
     while let Some(Queued { paths, dir, cut, clipboard, after, async_drop }) = QUEUED.with_borrow_mut(|q| (!q.is_empty()).then(|| q.remove(0))) {
         // The disk may have changed while it waited (a name appeared, a source went away): judge it again as a fresh transfer.
         let _ = start_transfer(h, paths, dir, cut, clipboard, after, async_drop);
-        if jobs::busy() { return; }
+        if jobs::busy() || DECIDING.get() > 0 { return; }
     }
 }
 
@@ -226,6 +270,23 @@ mod tests {
         assert!(!direct_copy(&[real, link.clone()], &to, false));
         let _ = fs::remove_dir(&link);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_transfer_with_a_share_or_cloud_drive_is_judged_on_a_worker() {
+        let volume = |p: &Path| if p.starts_with(r"G:\") { Volume::Program } else { Volume::Local };
+        let (here, there) = (PathBuf::from(r"C:\a\x"), PathBuf::from(r"G:\y"));
+        let (local, cloud) = (Path::new(r"C:\to"), Path::new(r"G:\to"));
+        assert!(decides_behind(std::slice::from_ref(&here), cloud, volume), "to the cloud");
+        assert!(decides_behind(&[here.clone(), there], local, volume), "from it");
+        assert!(!decides_behind(std::slice::from_ref(&here), local, volume));
+    }
+
+    #[test]
+    fn no_probe_file_is_made_on_a_share_or_cloud_drive() {
+        for volume in [Volume::Network, Volume::Program] { assert!(accepts(volume, || panic!("made a file there"))); }
+        assert!(!accepts(Volume::Local, || false));
+        assert!(accepts(Volume::Local, || true));
     }
 
     #[test]

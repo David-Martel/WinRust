@@ -158,18 +158,7 @@ unsafe fn fence_message(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
             let w = rc.right - rc.left;
             let n = FENCES.lock().ok().and_then(|f| f.get(i).and_then(|f| f.sheets.get(f.active)).map(|s| s.items.len())).unwrap_or(0);
             let hit = FENCES.lock().ok().and_then(|f| f.get(i).and_then(|f| f.sheets.get(f.active)).and_then(|sh| item_at(pt, sh, w, n)));
-            if let Some(k) = hit {
-                let target = (|| {
-                    let f = FENCES.lock().ok()?;
-                    let f = f.get(i)?;
-                    let s = f.sheets.get(f.active)?;
-                    let name = s.items.get(k)?.clone();
-                    let path = item_path(s, &name);
-                    let is_dir = path.is_dir();
-                    Some((path, is_dir))
-                })();
-                if let Some((path, is_dir)) = target { activate(h, path, is_dir); }
-            }
+            if let Some(k) = hit { open_items(h, i, &[k]); }
             0
         }
         WM_RBUTTONUP => { context_menu(h, i, POINT { x: lp as i16 as i32, y: (lp >> 16) as i16 as i32 }); 0 }
