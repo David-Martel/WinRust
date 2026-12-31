@@ -132,7 +132,8 @@ pub fn parse_disk_extents(buf: &[u8]) -> Option<Vec<u32>> {
 /// Pure media classification cascade:
 /// 1. `BusTypeNvme` / `BusTypeSCM` -> `Nvme`
 /// 2. `SeekPenalty(true)` -> `Hdd`
-/// 3. Virtual buses (`BusTypeVirtual` / `BusTypeFileBackedVirtual`) -> `UnknownConservative` (even if Windows reports non-rotational or TRIM, since a VHDX may sit on an HDD)
+/// 3. Virtual buses (`BusTypeVirtual` / `BusTypeFileBackedVirtual`) -> `UnknownConservative` (even if Windows reports non-rotational or TRIM, since a VHDX may sit on an HDD);
+///    for a VHD or VHDX `probe_volume` then takes the class of the disk under it (`virtual_host.rs`)
 /// 4. `SeekPenalty(false)` or `Trim(true)` -> `Ssd`
 /// 5. Fallback (USB/RAID/unknown without seek penalty) -> `UnknownConservative`
 pub fn classify_media(bus_type: Option<i32>, seek_penalty: Option<bool>, trim: Option<bool>) -> MediaKind {

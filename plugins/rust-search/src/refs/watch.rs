@@ -1,4 +1,5 @@
 //! Overlapped `ReadDirectoryChangesW` watcher and `FILE_NOTIFY_INFORMATION` parser for ReFS volumes.
+use super::pace::WATCH_BYTES;
 use crate::*;
 use windows_sys::Win32::System::{
     IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED},
@@ -6,7 +7,6 @@ use windows_sys::Win32::System::{
 };
 
 const COMPAT_BYTES: usize = 64 << 10;
-const LOCAL_BYTES: usize = 512 << 10;
 const WATCH_FILTER: u32 = FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,12 +72,15 @@ unsafe impl Send for DirWatch {}
 
 impl DirWatch {
     // Windows fixes the queue capacity on the first read per handle. Retry on a fresh handle.
-    fn open(root_wide: &[u16], drive_type: u32) -> Result<Self, u32> {
+    // `bytes` is for a local drive (`pace.rs`); Windows documents no upper limit there, only 64 KiB over a network.
+    fn open(root_wide: &[u16], drive_type: u32, bytes: usize) -> Result<Self, u32> {
         // Network directory notifications are limited to 64 KiB. Treat unknown drives conservatively.
         if drive_type != crate::common::DRIVE_FIXED {
             return Self::open_sized(root_wide, COMPAT_BYTES);
         }
-        Self::open_sized(root_wide, LOCAL_BYTES).or_else(|_| Self::open_sized(root_wide, COMPAT_BYTES))
+        Self::open_sized(root_wide, bytes)
+            .or_else(|_| Self::open_sized(root_wide, WATCH_BYTES))
+            .or_else(|_| Self::open_sized(root_wide, COMPAT_BYTES))
     }
 
     fn open_sized(root_wide: &[u16], bytes: usize) -> Result<Self, u32> {
@@ -102,11 +105,11 @@ impl DirWatch {
         Ok(w)
     }
 
-    pub(crate) fn open_drive(drive: char) -> Result<Self, u32> {
+    pub(crate) fn open_drive(drive: char, bytes: usize) -> Result<Self, u32> {
         let root: Vec<u16> = format!("\\\\?\\{drive}:\\").encode_utf16().chain([0]).collect();
         let volume = [drive as u16, b':' as u16, b'\\' as u16, 0];
         // SAFETY: volume is a NUL-terminated drive root and lives through the call.
-        Self::open(&root, unsafe { GetDriveTypeW(volume.as_ptr()) })
+        Self::open(&root, unsafe { GetDriveTypeW(volume.as_ptr()) }, bytes)
     }
 
     fn arm(&mut self) -> Result<(), u32> {
@@ -221,7 +224,7 @@ mod tests {
             let mut root: Vec<u16> = "\\\\?\\".encode_utf16().collect();
             root.extend(dir.as_os_str().encode_wide());
             root.extend([b'\\' as u16, 0]);
-            let open = |kind| DirWatch::open(&root, kind).map_err(|e| io::Error::from_raw_os_error(e as i32));
+            let open = |kind| DirWatch::open(&root, kind, WATCH_BYTES).map_err(|e| io::Error::from_raw_os_error(e as i32));
             // Exercise unknown and remote policy on the same fixture without accessing a share.
             for kind in [0, 4] {
                 if std::mem::size_of_val(&*open(kind)?.buf) != 64 * 1024 {
@@ -261,6 +264,44 @@ mod tests {
         result
     }
 
+    // Protects: the larger watch a drive gets after an overflow keeps a burst the first size loses (the positive
+    // control), so Windows really does take a queue above 512 KiB.
+    #[test]
+    fn a_larger_watch_keeps_a_burst_the_first_size_loses() {
+        let dir = env::temp_dir().join(format!("rs-refs-big-burst-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut root: Vec<u16> = "\\\\?\\".encode_utf16().collect();
+        root.extend(dir.as_os_str().encode_wide());
+        root.extend([b'\\' as u16, 0]);
+        let open = |bytes| DirWatch::open(&root, crate::common::DRIVE_FIXED, bytes).expect("open watch");
+        let mut pace = crate::refs::pace::Pace::default();
+        let mut small = open(pace.watch_bytes());
+        pace.overflow(Duration::ZERO);
+        let mut large = open(pace.watch_bytes());
+        // About 850 KB of notifications, queued before either watch is read.
+        const FILES: usize = 4000;
+        for i in 0..FILES {
+            File::create_new(dir.join(format!("{i:04}-{}", "a".repeat(96)))).unwrap();
+        }
+        let added = |watch: &mut DirWatch| {
+            let mut n = 0;
+            loop {
+                match watch.recv(500) {
+                    WatchEvent::Changes(changes) => n += changes.iter().filter(|c| c.action == Action::Added).count(),
+                    WatchEvent::Overflow => break (n, true),
+                    WatchEvent::Timeout => break (n, false),
+                    WatchEvent::Error(e) => panic!("watch error {e}"),
+                }
+            }
+        };
+        let (kept_small, kept_large) = (added(&mut small), added(&mut large));
+        drop((small, large));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(kept_small.1, "the burst fits the first size: nothing is tested ({kept_small:?})");
+        assert_eq!(kept_large, (FILES, false));
+    }
+
     fn drain_until(watch: &mut DirWatch, idx: &mut Index, tr: &mut RefsTracker, check: impl Fn(&Index) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !check(idx) {
@@ -281,7 +322,7 @@ mod tests {
         root.extend(dir.as_os_str().encode_wide());
         root.extend([b'\\' as u16, 0]);
 
-        let mut watch = DirWatch::open(&root, crate::common::DRIVE_FIXED).expect("open watch");
+        let mut watch = DirWatch::open(&root, crate::common::DRIVE_FIXED, WATCH_BYTES).expect("open watch");
         let mut idx = walk_root(root, "watch-test", 2).unwrap();
         let mut tr = RefsTracker::from_index(&idx);
 

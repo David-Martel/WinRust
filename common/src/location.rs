@@ -38,8 +38,9 @@ fn classify(drive_type: u32, target: &str) -> Volume {
     Volume::Local
 }
 
-fn dos_target(letter: u8) -> String {
-    let name = [u16::from(letter), u16::from(b':'), 0];
+/// What `QueryDosDeviceW` says a DOS device name (`C:`, `Volume{..}`) stands for; empty if there is none.
+fn dos_target(device: &str) -> String {
+    let name: Vec<u16> = device.encode_utf16().chain([0]).collect();
     let mut buf = [0u16; 1024];
     let n = unsafe { QueryDosDeviceW(name.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
     // several strings when the letter was defined more than once: the first is the current one
@@ -52,7 +53,7 @@ pub fn of_letter(letter: char) -> Volume { of_letter_deep(letter, 4) }
 fn of_letter_deep(letter: char, depth: u8) -> Volume {
     let letter = letter.to_ascii_uppercase();
     if !letter.is_ascii_uppercase() { return Volume::None; }
-    let target = dos_target(letter as u8);
+    let target = dos_target(&format!("{letter}:"));
     if let Some(path) = target.strip_prefix(r"\??\") {
         if path.get(..4).is_some_and(|p| p.eq_ignore_ascii_case(r"UNC\")) { return Volume::Network; }
         let mut c = path.chars();
@@ -62,6 +63,14 @@ fn of_letter_deep(letter: char, depth: u8) -> Volume {
         };
     }
     classify(unsafe { GetDriveTypeW([letter as u16, u16::from(b':'), u16::from(b'\\'), 0].as_ptr()) }, &target)
+}
+
+/// The volume of a `\\?\Volume{guid}` name, with or without its last backslash. Such a volume has no letter to ask about.
+pub fn of_volume_name(name: &str) -> Volume {
+    let name = name.trim_end_matches('\\');
+    let Some(device) = name.strip_prefix(r"\\?\") else { return Volume::None };
+    let root: Vec<u16> = name.encode_utf16().chain([u16::from(b'\\'), 0]).collect();
+    classify(unsafe { GetDriveTypeW(root.as_ptr()) }, &dos_target(device))
 }
 
 /// The volume `path` lies on. A path without a drive or server (relative, a shell name) is `Local`.
@@ -139,7 +148,7 @@ mod tests {
     fn a_subst_letter_is_what_it_stands_for() {
         use windows_sys::Win32::Storage::FileSystem::{DDD_NO_BROADCAST_SYSTEM, DDD_REMOVE_DEFINITION, DefineDosDeviceW};
         let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-        let Some(free) = ('L'..='Z').rev().find(|&l| of_letter(l) == Volume::None && dos_target(l as u8).is_empty()) else { return };
+        let Some(free) = ('L'..='Z').rev().find(|&l| of_letter(l) == Volume::None && dos_target(&format!("{l}:")).is_empty()) else { return };
         let (name, target) = (wide(&format!("{free}:")), wide(&std::env::var("SystemRoot").unwrap()));
         assert_ne!(unsafe { DefineDosDeviceW(DDD_NO_BROADCAST_SYSTEM, name.as_ptr(), target.as_ptr()) }, 0);
         let got = of_letter(free);
@@ -154,7 +163,7 @@ mod tests {
         for l in 'A'..='Z' {
             let t = std::time::Instant::now();
             let v = of_letter(l);
-            if v != Volume::None { println!("{l}: {v:?} in {:?} ({})", t.elapsed(), dos_target(l as u8).split('{').next().unwrap_or_default()); }
+            if v != Volume::None { println!("{l}: {v:?} in {:?} ({})", t.elapsed(), dos_target(&format!("{l}:")).split('{').next().unwrap_or_default()); }
         }
     }
 }
