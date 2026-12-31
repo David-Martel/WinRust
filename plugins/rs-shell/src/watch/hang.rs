@@ -74,7 +74,8 @@ impl Hang {
         Self { calm: GRACE, ..Self::default() }
     }
 
-    fn forget(&mut self) {
+    /// No window to probe: what was counted of a silence is dropped.
+    pub(crate) fn forget(&mut self) {
         (self.since, self.probes, self.held) = (None, 0, None);
     }
 

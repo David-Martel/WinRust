@@ -123,6 +123,7 @@ pub(crate) fn watch(name: &'static str, find: fn() -> HWND, ask: Option<&'static
                 unsafe { GetWindowThreadProcessId(h, &mut pid) };
             }
             if pid == 0 {
+                hang.forget();
                 thread::sleep(Duration::from_secs(5));
                 continue;
             }
