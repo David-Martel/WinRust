@@ -3,6 +3,7 @@
 use super::MixerApp;
 use std::collections::{HashMap, HashSet};
 use std::mem::{size_of, zeroed};
+use std::ptr::null_mut;
 use std::sync::Mutex;
 use windows::{Win32::UI::Shell::SHLoadIndirectString, core::PCWSTR};
 
@@ -167,6 +168,15 @@ pub(super) fn friendly_name(pid: u32, display: &str, exe: &str) -> String {
     format!("PID {pid}")
 }
 
+/// The logo of a Store app whose exe has no icon (WhatsApp): the shell would give the blank program picture. 0 = not one.
+fn package_logo(exe: &str, w: &[u16]) -> isize {
+    use windows_sys::Win32::UI::Shell::ExtractIconExW;
+    if unsafe { ExtractIconExW(w.as_ptr(), -1, null_mut(), null_mut(), 0) } != 0 {
+        return 0;
+    }
+    winrust_common::apps::id_of_exe(exe).map_or(0, |id| unsafe { crate::apps::item_icon(&format!(r"shell:AppsFolder\{id}"), 48) } as isize)
+}
+
 /// Loads `HICON`s for exe paths not yet cached on the UI thread (keys normalized lowercase; safe on a worker thread).
 pub(super) fn load_missing_icons(apps: &[MixerApp], known: &HashSet<String>) -> Vec<(String, isize)> {
     use windows_sys::Win32::UI::Shell::{SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW};
@@ -180,8 +190,13 @@ pub(super) fn load_missing_icons(apps: &[MixerApp], known: &HashSet<String>) -> 
         if known.contains(&key) || !seen.insert(key.clone()) {
             continue;
         }
-        let mut sfi: SHFILEINFOW = unsafe { zeroed() };
         let w = crate::wide(&app.exe);
+        let logo = package_logo(&app.exe, &w);
+        if logo != 0 {
+            out.push((key, logo));
+            continue;
+        }
+        let mut sfi: SHFILEINFOW = unsafe { zeroed() };
         let ok = unsafe { SHGetFileInfoW(w.as_ptr(), 0, &mut sfi, size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON) } != 0;
         out.push((key, if ok { sfi.hIcon as isize } else { 0 }));
     }
