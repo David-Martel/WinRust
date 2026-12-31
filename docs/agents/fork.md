@@ -95,6 +95,24 @@ It copies the [checker](../../scripts/check-adr-lines.py) into the temporary che
 This prevents the host from linting an unrelated copy as part of each fixture. Real checker edits still
 receive normal hooks. Run `uv run python -B -X utf8 scripts/test_check_adr_lines.py` for the self-test.
 
+## Check advisories across workspace members
+
+From the fork root, check the [workspace lockfile](../../Cargo.lock) with
+`cargo audit` and `cargo deny --locked --workspace check advisories`.
+Keep `--workspace` because the launcher alone misses dependencies of
+[topbar](../../plugins/topbar/Cargo.toml) and
+[oxid-settings](../../plugins/oxid-settings/Cargo.toml).
+Both use [rust-glass](../../vendor/rust-glass/Cargo.toml), whose AccessKit
+dependency pulls in D-Bus on Linux. Inspect that path from Windows with
+`cargo tree --locked --workspace --target x86_64-unknown-linux-gnu -i zbus -i zvariant`.
+
+For zbus 5.x, use 5.19.2 or later to address
+[RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740.html)
+and use zvariant 5.15.2 or later to address
+[RUSTSEC-2026-0741](https://rustsec.org/advisories/RUSTSEC-2026-0741.html).
+Review the lockfile diff for unrelated changes to Windows dependency versions
+and rerun `./scripts/check.ps1 -DependenciesOnly` after a targeted update.
+
 ## Select upstream changes
 
 The [Monday review](../../.github/workflows/upstream-review.yml) compares both public branches
