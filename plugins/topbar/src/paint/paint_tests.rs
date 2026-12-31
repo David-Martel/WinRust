@@ -1,4 +1,4 @@
-use super::icons::{battery_color, charge_moves};
+use super::icons::{battery_color, charge_moves, color_of};
 use super::surface::{FrameBuf, frame_buffer, present, replace_dc_bitmap, take_background};
 use crate::BG_SNAP;
 use std::cell::Cell;
