@@ -213,7 +213,7 @@ pub unsafe fn measure_columns(list: HWND, keep: bool) {
         SelectObject(dc, old);
     }
     // no availability column on This PC, nor where no row would have anything in it
-    let cloud = !drives && ST.with_borrow(|st| crate::availability::any(st.rows.iter().map(|r| r.avail)));
+    let cloud = !drives && ST.with_borrow(|st| crate::availability::any_row(&st.rows, &st.hidden));
     if !cloud { min[3] = 0; }
     let old = SelectObject(dc, f_reg as HGDIOBJ);
     let mut fit = |k: usize, s: &str| {
