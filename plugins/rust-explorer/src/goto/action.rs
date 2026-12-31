@@ -9,12 +9,12 @@ use windows_sys::Win32::{
     Storage::FileSystem::GetFullPathNameW,
     UI::{
         Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL},
-        Shell::{SHELLEXECUTEINFOW, ShellExecuteExW},
+        Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW},
         WindowsAndMessaging::SW_SHOWNORMAL,
     },
 };
-use winrust_common::tf;
-use crate::{AfterTransfer, ST, desk, jobs, load, pins, start_fileop, tab_open, tab_select, w, warn};
+use winrust_common::{location::{self, Volume}, tf};
+use crate::{AfterTransfer, ComGuard, ST, desk, go, jobs, load, open_path, pins, reach, start_fileop, tab_open, tab_select, w, warn, wm};
 use super::{GotoAction, GotoEntry, config::{GotoItem, ItemKind, append_bookmark, open_config_file}};
 
 /// Resolves forward slashes, `.`, and `..` segments via Win32 `GetFullPathNameW` (works on non-existent paths too).
@@ -48,31 +48,65 @@ pub fn execute(h: HWND, id: u32, entries: &[GotoEntry], selection: &[PathBuf]) -
     true
 }
 
+/// How a Goto entry is opened. `Behind`: on a share or slow drive, where the window thread must not ask first.
+#[derive(Debug, PartialEq)]
+enum Opens { Missing, Folder, FolderBehind, Run, RunBehind }
+
+fn opens(kind: ItemKind, volume: Volume, is_dir: impl FnOnce() -> bool) -> Opens {
+    match (kind, volume.slow()) {
+        (ItemKind::Folder, true) => Opens::FolderBehind,
+        (ItemKind::Folder, false) => if is_dir() { Opens::Folder } else { Opens::Missing },
+        (_, true) => Opens::RunBehind,
+        (_, false) => Opens::Run,
+    }
+}
+
+fn not_found(h: HWND, target: &str) {
+    let msg = tf!("Папка не найдена: {}", "Folder not found: {}", ar: "المجلد غير موجود: {}", ja: "フォルダーが見つかりません: {}", pt: "Pasta não encontrada: {}", zh: "找不到文件夹：{}", cs: "Složka nebyla nalezena: {}", es: "Carpeta no encontrada: {}", de: "Ordner nicht gefunden: {}", fr: "Dossier introuvable : {}", tr: "Klasör bulunamadı: {}", tw: "找不到資料夾：{}", ko: "폴더를 찾을 수 없습니다: {}", uk: "Теку не знайдено: {}", pl: "Nie znaleziono folderu: {}", target);
+    warn(h, &msg);
+}
+
 fn open_item(h: HWND, item: &GotoItem) {
     let path = PathBuf::from(&item.target);
-    if item.kind == ItemKind::Folder {
-        if !path.is_dir() {
-            let msg = tf!("Папка не найдена: {}", "Folder not found: {}", ar: "المجلد غير موجود: {}", ja: "フォルダーが見つかりません: {}", pt: "Pasta não encontrada: {}", zh: "找不到文件夹：{}", cs: "Složka nebyla nalezena: {}", es: "Carpeta no encontrada: {}", de: "Ordner nicht gefunden: {}", fr: "Dossier introuvable : {}", tr: "Klasör bulunamadı: {}", tw: "找不到資料夾：{}", ko: "폴더를 찾을 수 없습니다: {}", uk: "Теку не знайдено: {}", pl: "Nie znaleziono folderu: {}", &item.target);
-            warn(h, &msg);
-            return;
+    let way = opens(item.kind, location::of(&path), || path.is_dir());
+    match way {
+        Opens::Missing => not_found(h, &item.target),
+        Opens::Folder | Opens::FolderBehind => {
+            if desk() {
+                if let Ok(exe) = env::current_exe() { let _ = std::process::Command::new(exe).arg(&path).spawn(); }
+            } else if unsafe { GetKeyState(VK_CONTROL as i32) } < 0 {
+                tab_open(path);
+                let idx = ST.with_borrow(|st| st.tabs.len().saturating_sub(1));
+                tab_select(h, idx);
+            } else if way == Opens::Folder {
+                load(h, path);
+            } else if item.target.starts_with(r"\\") {
+                open_path(h, path); // connects on a worker, with the login box if the share wants one
+            } else {
+                go(h, path); // read on a worker; what cannot be read is said then
+            }
         }
-        if desk() {
-            if let Ok(exe) = env::current_exe() { let _ = std::process::Command::new(exe).arg(&path).spawn(); }
-        } else if unsafe { GetKeyState(VK_CONTROL as i32) } < 0 {
-            tab_open(path);
-            let idx = ST.with_borrow(|st| st.tabs.len().saturating_sub(1));
-            tab_select(h, idx);
-        } else {
-            load(h, path);
+        Opens::Run => launch(h, item, &path, 0),
+        Opens::RunBehind => {
+            // no thread per click behind a share that does not answer
+            if reach::known(&path) == Some(reach::Reach::No) { return warn(h, &reach::marked(&item.target, Some(reach::Reach::No))); }
+            let (hw, item) = (h as usize, item.clone()); // HWND is not Send
+            std::thread::spawn(move || {
+                let _com = unsafe { ComGuard::init_sta() };
+                launch(hw as HWND, &item, &path, SEE_MASK_NOASYNC); // this thread ends right after
+            });
         }
-        return;
     }
+}
+
+fn launch(h: HWND, item: &GotoItem, path: &Path, mask: u32) {
     let verb = if item.admin { "runas" } else { "open" };
     let cwd = path.parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     let (v, f, a, d) = (w(verb), w(&item.target), w(&item.args), w(&cwd));
     unsafe {
         let mut sei: SHELLEXECUTEINFOW = std::mem::zeroed();
         sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+        sei.fMask = mask;
         sei.hwnd = h;
         sei.lpVerb = v.as_ptr();
         sei.lpFile = f.as_ptr();
@@ -84,16 +118,31 @@ fn open_item(h: HWND, item: &GotoItem) {
 }
 
 fn transfer_to(h: HWND, selection: &[PathBuf], dest: &Path, is_move: bool) {
-    if selection.is_empty() || !dest.is_dir() || !can_transfer_to(selection, dest, is_move) { return; }
-    let dest_buf = dest.to_path_buf();
-    let fast = jobs::can_fast_copy(selection, dest)
-        && !(is_move && selection.iter().all(|p| jobs::same_volume(p, dest)))
-        && !jobs::clashes(selection, dest)
-        && jobs::writable(dest);
+    if selection.is_empty() || !can_transfer_to(selection, dest, is_move) { return; }
+    if !location::of(dest).slow() {
+        if dest.is_dir() { finish_transfer(h, selection.to_vec(), dest.to_path_buf(), is_move); }
+        return;
+    }
+    let (hw, selection, to) = (h as isize, selection.to_vec(), dest.to_path_buf());
+    reach::check(dest, |d| d.is_dir(), move |there| {
+        let _ = wm::THEN.post(hw, Box::new(move |h| match there {
+            Some(true) => finish_transfer(h, selection, to, is_move),
+            Some(false) => not_found(h, &to.to_string_lossy()),
+            None => warn(h, &reach::marked(&to.to_string_lossy(), Some(reach::Reach::No))),
+        }));
+    });
+}
+
+/// The rest of "Copy to" / "Move to", once the folder is known to be there.
+fn finish_transfer(h: HWND, selection: Vec<PathBuf>, dest: PathBuf, is_move: bool) {
+    let fast = jobs::can_fast_copy(&selection, &dest)
+        && !(is_move && selection.iter().all(|p| jobs::same_volume(p, &dest)))
+        && !jobs::clashes(&selection, &dest)
+        && jobs::writable(&dest);
     if fast && !jobs::busy() {
-        jobs::copy(h as isize, selection.to_vec(), dest_buf, if is_move { Some(0) } else { None });
+        jobs::copy(h as isize, selection, dest, if is_move { Some(0) } else { None });
     } else {
-        start_fileop(h, is_move, selection.to_vec(), dest_buf, 0, AfterTransfer::Refresh, None);
+        start_fileop(h, is_move, selection, dest, 0, AfterTransfer::Refresh, None);
     }
 }
 
@@ -112,5 +161,18 @@ mod tests {
         assert!(can_transfer_to(std::slice::from_ref(&child), &dir, false));
         assert!(!can_transfer_to(std::slice::from_ref(&child), Path::new(r"C:\Other\..\Work"), true));
         assert!(!can_transfer_to(std::slice::from_ref(&child), Path::new("c:/work"), true));
+    }
+
+    #[test]
+    fn an_entry_on_a_share_or_cloud_drive_is_not_asked_before_it_is_opened() {
+        for volume in [Volume::Program, Volume::Network] {
+            let never = || -> bool { panic!("asked on the window thread") };
+            assert_eq!(opens(ItemKind::Folder, volume, never), Opens::FolderBehind);
+            assert_eq!(opens(ItemKind::File, volume, never), Opens::RunBehind);
+            assert_eq!(opens(ItemKind::App, volume, never), Opens::RunBehind);
+        }
+        assert_eq!(opens(ItemKind::Folder, Volume::Local, || false), Opens::Missing);
+        assert_eq!(opens(ItemKind::Folder, Volume::Local, || true), Opens::Folder);
+        assert_eq!(opens(ItemKind::App, Volume::Local, || false), Opens::Run);
     }
 }

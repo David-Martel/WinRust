@@ -9,6 +9,7 @@ use windows_sys::Win32::{
     Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MoveFileExW},
     UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
 };
+use winrust_common::location::Volume;
 use crate::w;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -45,10 +46,19 @@ pub fn config_path() -> Option<PathBuf> {
 
 pub fn infer_kind(target: &str) -> ItemKind {
     let p = Path::new(target);
-    if p.is_dir() { return ItemKind::Folder; }
+    infer_kind_on(target, winrust_common::location::of(p), || p.is_dir(), || p.is_file())
+}
+
+/// Read with every menu, on the window thread: a target on a share or slow drive is judged by its name alone.
+fn infer_kind_on(target: &str, volume: Volume, is_dir: impl FnOnce() -> bool, is_file: impl FnOnce() -> bool) -> ItemKind {
+    let p = Path::new(target);
+    let ask = !volume.slow();
+    if ask && is_dir() { return ItemKind::Folder; }
+    // a closing slash is how a network folder with a dot in its name says what it is
+    if !ask && target.ends_with(['\\', '/']) { return ItemKind::Folder; }
     let low = target.to_ascii_lowercase();
     if [".exe", ".bat", ".cmd", ".lnk", ".msc", ".com"].iter().any(|e| low.ends_with(e)) { return ItemKind::App; }
-    if p.is_file() { return ItemKind::File; }
+    if ask && is_file() { return ItemKind::File; }
     if !target.contains(['\\', '/']) { return ItemKind::App; }
     if p.extension().is_none() { ItemKind::Folder } else { ItemKind::File }
 }
@@ -302,5 +312,15 @@ C:\\Windows\\notepad.exe
         // Adding into an empty group declared with `Group =` replaces that placeholder
         let added_eq = append_bookmark_to_text("Work/EmptyEq =\r\n", &["Work".into(), "EmptyEq".into()], Path::new(r"E:\Notes")).unwrap();
         assert_eq!(added_eq, "Work/EmptyEq/Notes = E:\\Notes\r\n");
+    }
+
+    #[test]
+    fn a_target_on_a_share_or_cloud_drive_is_judged_by_its_name_alone() {
+        let kind = |target| infer_kind_on(target, Volume::Program, || panic!("asked the volume"), || panic!("asked the volume"));
+        assert_eq!(kind(r"G:\My Drive\"), ItemKind::Folder);
+        assert_eq!(kind(r"G:\My Drive\tool.exe"), ItemKind::App);
+        assert_eq!(kind(r"G:\My Drive\v1.2"), ItemKind::File);
+        assert_eq!(kind(r"G:\My Drive\v1.2\"), ItemKind::Folder);
+        assert_eq!(kind(r"G:\My Drive"), ItemKind::Folder);
     }
 }

@@ -48,8 +48,8 @@ The stock image assertion assumes no custom shortcut icon override.
 | `main_helpers.rs` | `namespace_target`, `bin_wanted`, `focus_is_text_input`, `toggle_fullscreen`. |
 | `main_tests.rs` | unit tests moved out of `main.rs`. |
 | `menu/` | WinRust menu drawing on top of native, keyboard-accessible popup menus. |
-| `menus/` | the context menus and "open terminal here". |
-| `navigate/` | going to folders, the address bar, tabs, views and drive names (`mod.rs`, `view.rs`, `zoom.rs` = frame-paced Ctrl+wheel zoom, `tabs.rs`, `scrolls.rs`, `targets.rs` = names of the places and what is above each, `typed.rs` makes a full path of what is typed there (`..`, `Sub`, `shell:startup`), `ejected.rs` closes the tabs of an ejected drive). |
+| `menus/` | the context menus and "open terminal here" (`kinds.rs`: folder or file, from the rows on a share or slow drive). |
+| `navigate/` | going to folders, the address bar, tabs, views and drive names (`mod.rs`, `view.rs`, `zoom.rs` = frame-paced Ctrl+wheel zoom, `tabs.rs`, `scrolls.rs`, `targets.rs` = names of the places and what is above each, `asked.rs` asks off the window whether a typed path on a slow drive is a file, `typed.rs` makes a full path of what is typed there (`..`, `Sub`, `shell:startup`), `ejected.rs` closes the tabs of an ejected drive). |
 | `newfile/` | "New" submenu: registry ShellNew file types with their icons, plus "Shortcut…" (`shortcut.rs`, #1888) and "New file type…". |
 | `openwith.rs` | "Open with…" (#667): Windows' picker when Explorer is the shell, else our own list of the file type's programs (`IAssocHandler`) and "Choose another app…". |
 | `ownstyle.rs` | the file manager's own theme (#1426, "Theme" in the View menu): as the bar, as Windows' app mode, or a fixed style. |
@@ -58,6 +58,7 @@ The stock image assertion assumes no custom shortcut icon override.
 | `power.rs` | The shut-down box behind Alt+F4 on the desktop (#189). |
 | `preview.rs` | A bigger picture next to the pointer while it rests on a picture or a video (#139). A cloud-only file shows the picture the cloud has of it and is not downloaded. |
 | `progress/` | Windows 11 style file-operation progress dialog and `panel.rs`. |
+| `reach.rs` | whether a share or a slow drive (`common::location`) is there, without asking on a window's thread: one cache entry and at most one worker per share or drive, "not reachable now" after 3 s without an answer, asked again after 30 s and when drives or the network change. Local disks are asked directly. A target that does not answer stays in the menu, marked; `menus/` takes the kind of a row on such a drive from the listing, and `goto/` judges a bookmark there by its name (a closing `\` = folder). |
 | `recycle/` | rust-explorer --bin: the Recycle Bin window (reads `$Recycle.Bin\<SID>\$I*`; `follow.rs`: the open window follows the bin). |
 | `rowicons/` | the icons of the file list (`mod.rs`, `queue.rs`): extension and per-file icons read on background threads and drained in coalesced UI slices, the row drawn last first. |
 | `sh/` | Shell COM integration: file ops, portable/MTP, clipboard/thumbs, context menu, drag-and-drop (`mod.rs`, `portable.rs`, `fileop.rs`, `rename_sink.rs`, `clip.rs`, `later.rs` = pictures Windows is still making (OneDrive), `menu_util.rs`, `menu.rs`, `bg_menu.rs`, `drop_util.rs`, `drop.rs`, `tab_drop.rs`). |

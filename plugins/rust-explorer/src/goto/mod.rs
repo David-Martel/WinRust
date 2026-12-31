@@ -11,8 +11,8 @@ use windows_sys::Win32::{
     Storage::FileSystem::GetLogicalDrives,
     UI::WindowsAndMessaging::{CreatePopupMenu, HMENU},
 };
-use winrust_common::t;
-use crate::{menu, pins, sh};
+use winrust_common::{location, t};
+use crate::{menu, pins, reach, sh};
 
 pub const MENU_GOTO_BASE: u32 = 0x9200;
 const MENU_GOTO_MAX: u32 = 0x93FF;
@@ -69,7 +69,8 @@ fn favorite_folders(custom: &[GotoItem], qa: &[(String, &'static str, PathBuf)])
     let mut out: Vec<(String, PathBuf)> = Vec::new();
     let mut push_unique = |label: String, path: PathBuf| {
         let norm = normalize_path(&path);
-        if norm.is_dir() && !out.iter().any(|(_, e)| pins::same_path(e, &norm)) { out.push((label, norm)); }
+        // a target on a share or slow drive is listed unasked, and stays: this runs on the window thread
+        if reach::listed(location::of(&norm), || norm.is_dir()) && !out.iter().any(|(_, e)| pins::same_path(e, &norm)) { out.push((label, norm)); }
     };
     for it in custom {
         if it.kind == ItemKind::Folder {
@@ -80,6 +81,9 @@ fn favorite_folders(custom: &[GotoItem], qa: &[(String, &'static str, PathBuf)])
     for (lbl, _, p) in qa { push_unique(lbl.clone(), p.clone()); }
     out
 }
+
+/// The menu text of a target: marked while its share or drive does not answer.
+fn shown<'a>(label: &'a str, target: &Path) -> std::borrow::Cow<'a, str> { reach::marked(label, reach::known(target)) }
 
 fn add_here_label(is_cur_dir: bool) -> &'static str {
     if is_cur_dir {
@@ -97,7 +101,7 @@ unsafe fn append_transfer_submenus(sub: HMENU, alloc: &mut MenuAlloc, selection:
     if !copy_targets.is_empty() {
         let csub = unsafe { CreatePopupMenu() };
         for (lbl, dir) in copy_targets {
-            if let Some(id) = alloc.alloc(GotoAction::CopyTo(dir.clone())) { unsafe { menu::item(csub, id, "\u{E8B7}", lbl, false) }; }
+            if let Some(id) = alloc.alloc(GotoAction::CopyTo(dir.clone())) { unsafe { menu::item(csub, id, "\u{E8B7}", &shown(lbl, dir), false) }; }
         }
         let lbl = t!("Копировать в", "Copy to", ar: "نسخ إلى", ja: "コピー先", pt: "Copiar para", zh: "复制到", cs: "Kopírovat do", es: "Copiar a", de: "Kopieren nach", fr: "Copier vers", tr: "Kopyala", tw: "複製到", ko: "복사 위치", uk: "Копіювати до", pl: "Kopiuj do");
         unsafe { menu::submenu(sub, "\u{E8C8}", lbl, csub) };
@@ -105,7 +109,7 @@ unsafe fn append_transfer_submenus(sub: HMENU, alloc: &mut MenuAlloc, selection:
     if !move_targets.is_empty() {
         let msub = unsafe { CreatePopupMenu() };
         for (lbl, dir) in move_targets {
-            if let Some(id) = alloc.alloc(GotoAction::MoveTo(dir.clone())) { unsafe { menu::item(msub, id, "\u{E8B7}", lbl, false) }; }
+            if let Some(id) = alloc.alloc(GotoAction::MoveTo(dir.clone())) { unsafe { menu::item(msub, id, "\u{E8B7}", &shown(lbl, dir), false) }; }
         }
         let lbl = t!("Переместить в", "Move to", ar: "نقل إلى", ja: "移動先", pt: "Mover para", zh: "移动到", cs: "Přesunout do", es: "Mover a", de: "Verschieben nach", fr: "Déplacer vers", tr: "Taşı", tw: "移動到", ko: "이동 위치", uk: "Перемістити до", pl: "Przenieś do");
         unsafe { menu::submenu(sub, "\u{E8DE}", lbl, msub) };
@@ -117,7 +121,7 @@ unsafe fn append_group_submenu(parent: HMENU, alloc: &mut MenuAlloc, node: &Grou
     let gsub = unsafe { CreatePopupMenu() };
     for it in &node.items {
         if let Some(id) = alloc.alloc(GotoAction::Open(it.clone())) {
-            unsafe { menu::item(gsub, id, glyph_for(it.kind), &it.label, false) };
+            unsafe { menu::item(gsub, id, glyph_for(it.kind), &shown(&it.label, Path::new(&it.target)), false) };
         }
     }
     for child in &node.children {
@@ -143,7 +147,7 @@ unsafe fn append_bookmarks(sub: HMENU, alloc: &mut MenuAlloc, cfg: &GotoConfig, 
     if tree.items.is_empty() && tree.children.is_empty() { return; }
     for it in &tree.items {
         if let Some(id) = alloc.alloc(GotoAction::Open(it.clone())) {
-            unsafe { menu::item(sub, id, glyph_for(it.kind), &it.label, false) };
+            unsafe { menu::item(sub, id, glyph_for(it.kind), &shown(&it.label, Path::new(&it.target)), false) };
         }
     }
     for child in &tree.children {
@@ -158,7 +162,7 @@ unsafe fn append_quick_access(sub: HMENU, alloc: &mut MenuAlloc, qa: &[(String, 
     let menu_qa = unsafe { CreatePopupMenu() };
     for (lbl, glyph, p) in qa {
         let item = GotoItem { group: Vec::new(), label: lbl.clone(), target: p.to_string_lossy().into_owned(), args: String::new(), admin: false, kind: ItemKind::Folder };
-        if let Some(id) = alloc.alloc(GotoAction::Open(item)) { unsafe { menu::item(menu_qa, id, glyph, lbl, false) }; }
+        if let Some(id) = alloc.alloc(GotoAction::Open(item)) { unsafe { menu::item(menu_qa, id, glyph, &shown(lbl, p), false) }; }
     }
     let lbl = t!("Быстрый доступ", "Quick access", ar: "الوصول السريع", ja: "クイック アクセス", pt: "Acesso rápido", zh: "快速访问", cs: "Rychlý přístup", es: "Acceso rápido", de: "Schnellzugriff", fr: "Accès rapide", tr: "Hızlı erişim", tw: "快速存取", ko: "빠른 액세스", uk: "Швидкий доступ", pl: "Szybki dostęp");
     unsafe { menu::submenu(sub, "\u{E718}", lbl, menu_qa) };
@@ -171,7 +175,7 @@ unsafe fn append_drives(sub: HMENU, alloc: &mut MenuAlloc) {
     for d in drives {
         let lbl = d.to_string_lossy().into_owned();
         let item = GotoItem { group: Vec::new(), label: lbl.clone(), target: lbl.clone(), args: String::new(), admin: false, kind: ItemKind::Folder };
-        if let Some(id) = alloc.alloc(GotoAction::Open(item)) { unsafe { menu::item(dsub, id, "\u{EDA2}", &lbl, false) }; }
+        if let Some(id) = alloc.alloc(GotoAction::Open(item)) { unsafe { menu::item(dsub, id, "\u{EDA2}", &shown(&lbl, &d), false) }; }
     }
     let lbl = t!("Диски", "Drives", ar: "محركات الأقراص", ja: "ドライブ", pt: "Unidades", zh: "本地磁盘", cs: "Jednotky", es: "Unidades", de: "Laufwerke", fr: "Lecteurs", tr: "Sürücüler", tw: "本機磁碟", ko: "드라이브", uk: "Диски", pl: "Dyski");
     unsafe { menu::submenu(sub, "\u{EDA2}", lbl, dsub) };
@@ -201,7 +205,7 @@ pub unsafe fn append_submenu(parent_menu: HMENU, selection: &[PathBuf], cur_dir:
     let favs = favorite_folders(&cfg.items, &qa);
     let add_target: Option<(PathBuf, bool)> = match selection {
         [single] if single.is_absolute() && !sh::is_portable(single) => Some((single.clone(), false)),
-        [] => cur_dir.filter(|d| d.is_dir() && d.is_absolute()).map(|d| (d.to_path_buf(), true)),
+        [] => cur_dir.filter(|d| d.is_absolute() && reach::listed(location::of(d), || d.is_dir())).map(|d| (d.to_path_buf(), true)),
         _ => None,
     };
 

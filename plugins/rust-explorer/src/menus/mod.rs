@@ -2,7 +2,10 @@
 //! (split out of main.rs; shares its items through `super::*`).
 
 use super::*;
+use winrust_common::location;
 
+mod kinds;
+use kinds::{Kind, kinds_of};
 mod launch;
 mod nav;
 pub(crate) mod terminals;
@@ -51,32 +54,34 @@ pub(super) fn zip_menu(h: HWND, paths: &[PathBuf], at: Option<POINT>) {
 
 /// The short menu for the selection: WinRust's own, so it shows at once. `extra` = the items the long menu has on top,
 /// their labels are reused here. Returns `(picked_id, share_entries, goto_entries)` (id 0: none).
-pub(super) fn quick_menu(h: HWND, paths: &[PathBuf], extra: &[(u32, &str)], shortcut: bool, at: Option<POINT>) -> (u32, Vec<share::ShareEntry>, Vec<goto::GotoEntry>) {
+fn quick_menu(h: HWND, paths: &[PathBuf], kinds: &[Kind], extra: &[(u32, &str)], shortcut: bool, at: Option<POINT>) -> (u32, Vec<share::ShareEntry>, Vec<goto::GotoEntry>) {
     let single = paths.len() == 1;
     unsafe {
         let m = CreatePopupMenu();
         let add = |id: u32, glyph: &'static str, label: &str| menu::item(m, id as usize, glyph, label, false);
         let reuse = |id: u32, glyph: &'static str| if let Some(&(_, label)) = extra.iter().find(|e| e.0 == id) { add(id, glyph, label) };
-        if paths.len() <= MOST || paths.iter().all(|p| p.is_file()) {
+        let slow = paths.first().is_some_and(|p| location::of(p).slow());
+        let file = kinds.first() == Some(&Kind::File);
+        if paths.len() <= MOST || kinds.iter().all(|&k| k == Kind::File) {
             add(MENU_OPEN, "\u{E8E5}", open_label());
         }
         // the short menu lacked what Windows' own offers on programs and scripts (#1376)
-        let link_tgt = if single { link_target(&paths[0]) } else { None };
+        let link_tgt = if single && !slow { link_target(&paths[0]) } else { None };
         if let [p] = paths {
             let (run, edit) = script_verbs(p);
-            let run = run || link_tgt.as_deref().is_some_and(|t| t.is_file() && script_verbs(t).0);
-            if run && p.is_file() {
+            let run = run || link_tgt.as_deref().is_some_and(|t| reach::listed(location::of(t), || t.is_file()) && script_verbs(t).0);
+            if run && file {
                 add(MENU_RUNAS, "\u{E7EF}", t!("Запуск от имени администратора", "Run as administrator", ar: "تشغيل كمسؤول", ja: "管理者として実行", pt: "Executar como administrador", zh: "以管理员身份运行", es: "Ejecutar como administrador", de: "Als Administrator ausführen", fr: "Exécuter en tant qu’administrateur", tr: "Yönetici olarak çalıştır", tw: "以系統管理員身分執行", ko: "관리자 권한으로 실행", uk: "Запуск від імені адміністратора", pl: "Uruchom jako administrator"));
             }
-            if edit && p.is_file() {
+            if edit && file {
                 add(MENU_EDIT, "\u{E70F}", t!("Изменить", "Edit", ar: "تحرير", ja: "編集", pt: "Editar", zh: "编辑", es: "Editar", de: "Bearbeiten", fr: "Modifier", tr: "Düzenle", tw: "編輯", ko: "편집", uk: "Змінити", pl: "Edytuj"));
             }
-            if p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ps1")) {
+            if file && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ps1")) {
                 add(MENU_PS_RUN, "\u{E756}", t!("Выполнить с помощью PowerShell", "Run with PowerShell", ar: "تشغيل باستخدام PowerShell", ja: "PowerShell で実行", pt: "Executar com o PowerShell", zh: "使用 PowerShell 运行", cs: "Spustit pomocí PowerShellu", es: "Ejecutar con PowerShell", de: "Mit PowerShell ausführen", fr: "Exécuter avec PowerShell", tr: "PowerShell ile çalıştır", tw: "用 PowerShell 執行", ko: "PowerShell에서 실행", uk: "Запустити з PowerShell", pl: "Uruchom w programie PowerShell"));
             }
         }
         reuse(MENU_OPEN_TAB, "\u{E8A7}");
-        if single && paths[0].is_file() {
+        if single && file {
             add(MENU_OPEN_WITH, "\u{E7AC}", t!("Открыть с помощью…", "Open with…", ar: "فتح باستخدام…", pt: "Abrir com…", zh: "打开方式…", es: "Abrir con…", de: "Öffnen mit…", fr: "Ouvrir avec…", tw: "開啟檔案…", uk: "Відкрити за допомогою…", pl: "Otwórz za pomocą…"));
         }
         reuse(MENU_WALLPAPER, "\u{E7F4}");
@@ -87,7 +92,7 @@ pub(super) fn quick_menu(h: HWND, paths: &[PathBuf], extra: &[(u32, &str)], shor
         add(MENU_CUT, "\u{E8C6}", t!("Вырезать", "Cut", ar: "قص", ja: "切り取り", pt: "Recortar", zh: "剪切", es: "Cortar", de: "Ausschneiden", fr: "Couper", tw: "剪下", uk: "Вирізати", pl: "Wytnij"));
         add(MENU_COPY, "\u{E8C8}", t!("Копировать", "Copy", ar: "نسخ", ja: "コピー", pt: "Copiar", zh: "复制", es: "Copiar", de: "Kopieren", fr: "Copier", tr: "Kopyala", tw: "複製", uk: "Копіювати", pl: "Kopiuj"));
         add(MENU_COPY_PATH, "\u{E71B}", copy_path_label());
-        let share_entries = share::append_submenu(m, paths);
+        let share_entries = share::append_submenu(m, paths, kinds.iter().all(|&k| k == Kind::File));
         let goto_entries = goto::append_submenu(m, paths, None);
         if shortcut {
             add(MENU_SHORTCUT, "\u{E71B}", create_shortcut_label()); // Windows' own is in the long menu only (#1888)
@@ -119,8 +124,8 @@ pub(super) fn rename_label() -> &'static str { t!("Переименовать", 
 pub(super) fn delete_label() -> &'static str { t!("Удалить", "Delete", ar: "حذف", ja: "削除", pt: "Excluir", zh: "删除(D)", es: "Eliminar", de: "Löschen", fr: "Supprimer", tr: "Sil", tw: "刪除(D)", uk: "Видалити", pl: "Usuń") }
 
 /// WinRust's own Start pins cover shortcut and program entries; the bar reloads its list when Start opens.
-fn is_start_pin_candidate(path: &Path) -> bool {
-    path.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("exe"))
+fn is_start_pin_candidate(path: &Path, kind: Kind) -> bool {
+    kind == Kind::File && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk") || e.eq_ignore_ascii_case("exe"))
 }
 
 fn start_pin_label(path: &Path) -> &'static str {
@@ -175,8 +180,11 @@ fn a_search_hit_is_worked_on_in_its_own_folder() {
 pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT>) {
     if zipx::split_zip(dir).is_some() { return zip_menu(h, paths, at); }
     let searching = ui::searching();
+    let kinds = kinds_of(paths);
+    let one = |kind| kinds.len() == 1 && kinds[0] == kind;
+    let files = kinds.iter().all(|&k| k == Kind::File);
     let own = paths.first().map_or(dir, |p| item_folder(dir, p, searching));
-    let here = match paths { [p] if p.is_dir() => p.as_path(), _ => own };
+    let here = match paths { [p] if one(Kind::Folder) => p.as_path(), _ => own };
     let custom_terms = if console_dir(here) { terminals::load_entries() } else { Vec::new() };
     let screens = match paths { [p] if is_wallpaper_image(p) => screen_wallpaper_items(), _ => Vec::new() };
     let mut extra = vec![
@@ -184,8 +192,8 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
         (MENU_ZIP, t!("Сжать в ZIP", "Compress to ZIP", ar: "ضغط إلى ZIP", ja: "ZIP に圧縮", pt: "Compactar em ZIP", zh: "压缩为 ZIP", es: "Comprimir en ZIP", de: "In ZIP-Datei komprimieren", fr: "Compresser en ZIP", tr: "ZIP olarak sıkıştır", tw: "壓縮為 ZIP", uk: "Стиснути в ZIP", pl: "Kompresuj do ZIP")),
     ];
     if can_make_shortcuts(paths, dir) { extra.insert(0, (MENU_SHORTCUT_DESKTOP, send_to_desktop_label())); }
-    if !desk() && matches!(paths, [p] if p.is_dir()) { extra.insert(0, (MENU_OPEN_TAB, open_tab_label())); }
-    if !paths.is_empty() && code().is_some() && (paths.len() == 1 || paths.iter().all(|p| p.is_file())) {
+    if !desk() && one(Kind::Folder) { extra.insert(0, (MENU_OPEN_TAB, open_tab_label())); }
+    if !paths.is_empty() && code().is_some() && (paths.len() == 1 || files) {
         extra.insert(1, (MENU_CODE, code_label()));
     }
     let loc_target = location_target(dir, paths, searching, ui::recent());
@@ -202,7 +210,7 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
     } else {
         extra.retain(|(id, _)| *id != MENU_CMD);
     }
-    if paths.iter().all(|p| p.is_file() && jobs::is_archive(p)) {
+    if files && paths.iter().all(|p| jobs::is_archive(p)) {
         extra.insert(0, (MENU_EXTRACT, t!("Извлечь сюда", "Extract here", ar: "استخراج هنا", ja: "ここに展開", pt: "Extrair aqui", zh: "解压到此处", es: "Extraer aquí", de: "Hier entpacken", fr: "Extraire ici", tr: "Buraya çıkar", tw: "解壓縮至此處", uk: "Розпакувати сюди", pl: "Wyodrębnij tutaj")));
     }
     // the shell menu has no Rename here (it needs the shell's own folder view to answer it): the same command as F2
@@ -210,14 +218,15 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
     // the shell's "Set as desktop background" needs Explorer's own verb handler (#571)
     if let [p] = paths { if is_wallpaper_image(p) { extra.push((MENU_WALLPAPER, t!("Сделать фоновым изображением рабочего стола", "Set as desktop background", ja: "デスクトップの背景に設定", pt: "Definir como plano de fundo da área de trabalho", zh: "设置为桌面背景", es: "Establecer como fondo de escritorio", de: "Als Desktophintergrund festlegen", fr: "Choisir comme arrière-plan du Bureau", tr: "Masaüstü arka planı olarak ayarla", tw: "設定為桌面背景", uk: "Зробити фоновим зображенням робочого стола", ar: "تعيين كخلفية لسطح المكتب", pl: "Ustaw jako tło pulpitu"))); } }
     extra.extend(screens.iter().map(|(id, label)| (*id, label.as_str())));
-    let pin = match paths { [path] => ui::pin_action(path), _ => None };
+    // a file is never pinned: a share or slow drive is not asked to say so
+    let pin = match paths { [path] if !(one(Kind::File) && location::of(path).slow()) => ui::pin_action(path), _ => None };
     if let Some(action) = pin { extra.push((MENU_PIN, action.label())); }
-    if let [path] = paths { if is_start_pin_candidate(path) { extra.push((MENU_START_PIN, start_pin_label(path))); } }
-    if matches!(paths, [p] if p.is_dir()) { extra.push((MENU_LABEL, labels::menu_label())); }
+    if let [path] = paths { if is_start_pin_candidate(path, kinds[0]) { extra.push((MENU_START_PIN, start_pin_label(path))); } }
+    if one(Kind::Folder) { extra.push((MENU_LABEL, labels::menu_label())); }
     if can_calc_folder_sizes(dir) && ST.with_borrow(|st| !folder_names_for(dir, &st.rows, paths).is_empty()) {
         extra.push((MENU_CALC_SIZE, calc_size_label()));
     }
-    if matches!(paths, [p] if p.is_file()) { extra.push((MENU_CHECKSUM, checksum::label())); }
+    if one(Kind::File) { extra.push((MENU_CHECKSUM, checksum::label())); }
     let shell_extra: Vec<(u32, &str)> = if jobs::busy() || paths.iter().any(sh::is_portable) { Vec::new() } else {
         extra.iter().copied().filter(|&(id, _)| !matches!(id, MENU_SHORTCUT_DESKTOP | MENU_ZIP | MENU_TERM)).collect()
     };
@@ -232,7 +241,7 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
     let picked = if extra.is_empty() || unsafe { GetKeyState(0x10) } < 0 || full_menu_marker().exists() {
         sh::show(h, paths, &shell_extra, at, true)
     } else {
-        let (id, share_entries, goto_entries) = quick_menu(h, paths, extra, can_make_shortcuts(paths, dir), at);
+        let (id, share_entries, goto_entries) = quick_menu(h, paths, &kinds, extra, can_make_shortcuts(paths, dir), at);
         match id {
             0 => return,
             MENU_MORE => sh::show(h, paths, &shell_extra, at, true),
@@ -245,7 +254,7 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
         }
     };
     match picked {
-        Ok(sh::MenuChoice::Custom(MENU_OPEN)) => unsafe { open_all(h, paths.iter().map(|p| (p.clone(), p.is_dir())).collect(), false) },
+        Ok(sh::MenuChoice::Custom(MENU_OPEN)) => unsafe { open_all(h, paths.iter().zip(&kinds).map(|(p, &k)| (p.clone(), k == Kind::Folder)).collect(), false) },
         Ok(sh::MenuChoice::Custom(MENU_OPEN_TAB)) => if let [p] = paths { tab_open(p.clone()); },
         Ok(sh::MenuChoice::Custom(MENU_OPEN_WITH)) => openwith::open_with(h, &paths[0]),
         Ok(sh::MenuChoice::Custom(MENU_RUNAS)) => crate::actions::run_admin(h, &paths[0], None),
@@ -295,7 +304,7 @@ pub(super) fn item_menu(h: HWND, dir: &Path, paths: &[PathBuf], at: Option<POINT
         Ok(sh::MenuChoice::Custom(id)) if labels::is_color(id) => labels::pick(h, &paths[0], id),
         Ok(sh::MenuChoice::Custom(MENU_RENAME)) | Ok(sh::MenuChoice::Rename) => batch_rename::start(h),
         Ok(sh::MenuChoice::Custom(MENU_ZIP)) => {
-            let base = if paths.len() == 1 { (if paths[0].is_dir() { paths[0].file_name() } else { paths[0].file_stem() }).unwrap_or_default().to_string_lossy().into_owned() } else { own.file_name().map_or("Archive".into(), |n| n.to_string_lossy().into_owned()) };
+            let base = if paths.len() == 1 { (if one(Kind::Folder) { paths[0].file_name() } else { paths[0].file_stem() }).unwrap_or_default().to_string_lossy().into_owned() } else { own.file_name().map_or("Archive".into(), |n| n.to_string_lossy().into_owned()) };
             let dest = jobs::free_name(own, &format!("{base}.zip"), false);
             jobs::zip(h as isize, paths.to_vec(), dest);
         }
