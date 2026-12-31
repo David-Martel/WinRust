@@ -356,7 +356,7 @@ scripts/        збирання, оновлення, реліз
 
 Потрібна Windows x64, Rust stable (1.95+) з тулчейном MSVC.
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
+powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 Результат: `target\release\plugin-launcher.exe` з усіма плагінами всередині. Перед цим закрийте запущений інсталятор. Тести: `cargo test --workspace` (і `cargo test` у `plugins\rust-search`). CI збирає x64 та ARM64 на кожен push (`.github/workflows/build.yml`).
 
