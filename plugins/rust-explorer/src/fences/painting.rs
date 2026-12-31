@@ -144,16 +144,13 @@ pub(crate) unsafe fn paint(h: HWND, i: usize) {
         let Some(name) = sh.items.get(k) else { continue };
         let path = item_path(sh, name);
         let key = path.to_string_lossy().into_owned();
-        let mut idx = ICONS.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key).map(|(_, v)| *v).unwrap_or(-1);
-        if idx < 0 {
-            let mut fi: SHFILEINFOW = std::mem::zeroed();
-            if SHGetFileInfoW(w(&key).as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON) != 0 && fi.iIcon >= 0 {
-                let mut m = ICONS.lock().unwrap_or_else(|e| e.into_inner());
-                if m.len() > 1024 { m.clear(); }
-                m.push((key.clone(), fi.iIcon));
-                idx = fi.iIcon;
-            }
-        }
+        let idx = icons::icon(&ICONS, &key, std::time::Instant::now(), winrust_common::location::of(&path),
+            || {
+                let mut fi: SHFILEINFOW = std::mem::zeroed();
+                let found = SHGetFileInfoW(w(&key).as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON) != 0;
+                (found && fi.iIcon >= 0).then_some(fi.iIcon)
+            },
+            || crate::general_icon(name, path.extension().is_none()));
         let (ix, iy, ipx) = if big { let px = sc(sh.px()); (x + (cw - px) / 2, y + sc(4), px) } else { (x + sc(3), y + (sc(ROW) - sc(16)) / 2, sc(16)) };
         if idx >= 0 {
             // Draw the cached high-DPI GpBitmap directly. The old HICON round-trip (GpBitmap -> GDI HICON -> GpBitmap

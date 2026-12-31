@@ -173,7 +173,8 @@ pub(crate) fn sort_sheet_items(sheet: &mut Sheet, col: usize) -> bool {
 pub(crate) fn item_path(sheet: &Sheet, name: &str) -> PathBuf {
     if let Some(d) = sheet.dir() { return d.join(name); }
     let dirs = sh::desktop_dirs();
-    for d in &dirs { let p = d.join(name); if p.exists() { return p; } }
+    // painting asks this: a desktop redirected to a share or slow drive is not asked
+    for d in &dirs { let p = d.join(name); if !winrust_common::location::of(d).slow() && p.exists() { return p; } }
     dirs.first().map_or_else(|| PathBuf::from(name), |d| d.join(name))
 }
 

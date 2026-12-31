@@ -14,7 +14,7 @@ use windows_sys::Win32::{
     },
 };
 use winrust_common::{location::{self, Volume}, tf};
-use crate::{AfterTransfer, ComGuard, ST, desk, go, jobs, load, open_path, pins, reach, start_fileop, tab_open, tab_select, w, warn, wm};
+use crate::{AfterTransfer, ComGuard, ST, desk, go, load, open_path, pins, reach, start_transfer, tab_open, tab_select, w, warn, wm};
 use super::{GotoAction, GotoEntry, config::{GotoItem, ItemKind, append_bookmark, open_config_file}};
 
 /// Resolves forward slashes, `.`, and `..` segments via Win32 `GetFullPathNameW` (works on non-existent paths too).
@@ -133,17 +133,10 @@ fn transfer_to(h: HWND, selection: &[PathBuf], dest: &Path, is_move: bool) {
     });
 }
 
-/// The rest of "Copy to" / "Move to", once the folder is known to be there.
+/// The rest of "Copy to" / "Move to", once the folder is known to be there: the route of a paste (queued behind a running
+/// copy, judged on a worker when a share or slow drive is involved).
 fn finish_transfer(h: HWND, selection: Vec<PathBuf>, dest: PathBuf, is_move: bool) {
-    let fast = jobs::can_fast_copy(&selection, &dest)
-        && !(is_move && selection.iter().all(|p| jobs::same_volume(p, &dest)))
-        && !jobs::clashes(&selection, &dest)
-        && jobs::writable(&dest);
-    if fast && !jobs::busy() {
-        jobs::copy(h as isize, selection, dest, if is_move { Some(0) } else { None });
-    } else {
-        start_fileop(h, is_move, selection, dest, 0, AfterTransfer::Refresh, None);
-    }
+    start_transfer(h, selection, dest, is_move, 0, AfterTransfer::Refresh, None);
 }
 
 #[cfg(test)]

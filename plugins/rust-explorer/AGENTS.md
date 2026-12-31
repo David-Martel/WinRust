@@ -17,23 +17,23 @@ The stock image assertion assumes no custom shortcut icon override.
 
 | Path under `src/` | What |
 |---|---|
-| `actions/` | open, new, rename, paste (`pasted.rs`: select what came), properties and ZIP handling (`mod.rs`, submodules; `as_admin.rs` = a new item where only an administrator may write; `opening.rs` = what Enter and a double click open). |
+| `actions/` | open, new, rename, paste (`pasted.rs`: select what came), properties and ZIP handling (`mod.rs`, submodules; `as_admin.rs` = a new item where only an administrator may write; `opening.rs` = what Enter and a double click open). A transfer with a share or slow drive on either end is judged on a worker (copier or Shell), and the write probe (it creates a file) is skipped there: the copy says what fails. Goto's "Copy to" / "Move to" take the same route. |
 | `appchooser/` | the "Choose an app" window of "Open with…" (#667): search field, handlers + Start menu programs, "Browse…" last. |
 | `ask_delete.rs` | the question before files go to the Recycle Bin (#1931) and Shift+Delete permanent delete confirmation default (#4160). |
 | `batch_rename/` | Rename (F2, toolbar, menus): the name box on one item, a window for several (`mod.rs`, `dialog.rs`; pure: `layout.rs` where its parts are, `plan.rs` new names and conflicts, `steps.rs` order and swaps). |
 | `checksum.rs` | "SHA-256 checksum" of one file: progress, result and the comparison with the checksum on the clipboard, in one task dialog on its own thread. |
 | `clipcue.rs` | the cue on files waiting on the clipboard (#681): cut = dimmed icon, copy = outline. |
 | `desk/` | desktop icon layout, drag-and-drop and Wallpaper Engine host; `grid.rs` is the icon grid: each monitor's part with its own cell size, and which cell an icon gets (pure, tested). |
-| `desk_alpha/` | Unified Windows 11-style 32-bit ARGB desktop compositor (`mod.rs`, `font.rs`, `label.rs`, `render.rs`, `input.rs`, `hit.rs`). |
+| `desk_alpha/` | Unified Windows 11-style 32-bit ARGB desktop compositor (`mod.rs`, `font.rs`, `label.rs`, `render.rs`, `input.rs`, `hit.rs`). On a desktop on a share or slow drive, painting reads no file icon: the `rowicons/` workers do. |
 | `desk_arrow.rs` | Shortcut arrow overlay (`imageres.dll` icon 163 / Windows `Shell Icons` value 29), visibility toggle (`no-shortcut-arrows`), and cross-window live broadcast (#3778, #3949). |
 | `desk_icons.rs` | High-DPI desktop shell icon extraction (SHIL_LARGE / EXTRALARGE / JUMBO with GDI+ bicubic scaling) and translucent drag ghost bitmaps. |
 | `desk_metrics.rs` | Desktop icon metrics: the icon size, the grid cell and the label font, in DIP. |
 | `desktop/` | the desktop: icon options and its background menu. |
-| `details/` | the details pane on the right of the list (`mod.rs`, `snapshot.rs`, `layout.rs`, `paint.rs`, `window.rs`). |
+| `details/` | the details pane on the right of the list (`mod.rs`, `snapshot.rs`, `layout.rs`, `paint.rs`, `window.rs`). A share or slow drive is not asked for a date or an icon. |
 | `edits.rs` | the subclassed edit boxes. |
 | `exact.rs` | std::fs for files whose name an ordinary path cannot say (`foo.`, `nul`): file jobs use it as `fs`; a row's file is `row_path`, never `dir.join(name)`. |
 | `explorer_pins.rs` | Windows Explorer's pinned Quick access folders, read from its `.automaticDestinations-ms` Jump List (`DestList` stream) so a first run can import them (#1109). |
-| [`fences/`](src/fences/mod.rs) | Desktop fences, mirrored folders, painting, menus and OLE drops. The watchdog logs up to three missed probes. Keep hang diagnostics outside the affected process to avoid freezing the desktop during icon loads. |
+| [`fences/`](src/fences/mod.rs) | Desktop fences, mirrored folders, painting, menus and OLE drops. The watchdog logs up to three missed probes. Keep hang diagnostics outside the affected process to avoid freezing the desktop during icon loads. Painting keeps failed icon look-ups for a while (`icons.rs`) and draws items on a share or slow drive by name. |
 | `finding/` | search, folder sizes, network drives and the pane's "Recent files" (`mod.rs`, `gone.rs`, `indexed.rs` = answers of the rust-search service, on workers, `net.rs`, `lan.rs` = the computers of the Network page, `recent.rs`, `scope.rs`, `local.rs`, `sizes.rs`). |
 | `folders.rs` | what is remembered about each folder: its sort order, its view (a folder without one takes that of the nearest folder above) and how often it is opened (`folders.txt`). |
 | `goto/` | Goto context submenu: hot-reloaded `goto.txt` bookmarks, quick access, drives, and copy/move to favorite folders (`mod.rs`, `config.rs`, `action.rs`). |
@@ -43,7 +43,7 @@ The stock image assertion assumes no custom shortcut icon override.
 | `jump_list.rs` | the pinned folders in the taskbar's Jump List (#3238): written at window start and after each change of the pins, on a thread of its own. |
 | `labels.rs` | colour labels of folders (#2191): the file, the menu, the "Favorites" of the left pane. |
 | `layouts/` | desktop icon history, manual checkpoints and undo restore. |
-| `listing/` | reading a folder into rows, sorting and grouping them; `reader.rs` reads away from the UI thread (`start` = the window's first folder, `front` = the tab left in front after one closed, both with an empty "Loading…" list if it takes long; `go`, `go_tab`, `reload`; work that needs the new rows goes into `go_then`/`reload_then`), `refresh.rs` is the 1.5 s poll, takes changed files in place and leaves a folder deleted elsewhere for its nearest parent, `load` reads at once, `relist` lays out the rows already read; `icon_groups.rs` fills the grouped icon view by differences, `pictures/` (`mod.rs`, `cache.rs`, `imagelist.rs`, `inbox.rs`, `later.rs`) drains thumbnails within a 128 MB native backing cap and caches warm/negative results across reloads. Warm pictures have a separate 48 MiB / 2700-picture limit, with less visited folders evicted first. |
+| `listing/` | reading a folder into rows, sorting and grouping them; `reader.rs` reads away from the UI thread (`start` = the window's first folder, `front` = the tab left in front after one closed, both with an empty "Loading…" list if it takes long; `go`, `go_tab`, `reload`; work that needs the new rows goes into `go_then`/`reload_then`), `refresh.rs` is the 1.5 s poll, takes changed files in place and leaves a folder deleted elsewhere for its nearest parent, `load` reads at once, `relist` lays out the rows already read; `icon_groups.rs` fills the grouped icon view by differences, `pictures/` (`mod.rs`, `cache.rs`, `imagelist.rs`, `inbox.rs`, `later.rs`) drains thumbnails within a 128 MB native backing cap and caches warm/negative results across reloads. Warm pictures have a separate 48 MiB / 2700-picture limit, with less visited folders evicted first. The folder on screen, opened again on a share or slow drive, is read as `reload` does. |
 | `main.rs` | module declarations, re-exports and `fn main()`. |
 | `main_helpers.rs` | `namespace_target`, `bin_wanted`, `focus_is_text_input`, `toggle_fullscreen`. |
 | `main_tests.rs` | unit tests moved out of `main.rs`. |

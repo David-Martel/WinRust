@@ -1,6 +1,7 @@
 use super::*;
 use crate::ui::sc;
 use std::path::Path;
+use winrust_common::location::{self, Volume};
 
 /// A text field of the pane: (caption, value).
 pub(super) struct Field { pub(super) cap: &'static str, pub(super) val: String }
@@ -44,8 +45,13 @@ fn drive_fields(kind: &str, cap: Option<(u64, u64)>) -> Vec<Field> {
     fields
 }
 
+/// Whether the disk may be asked while the pane is filled, on a click: not a share or slow drive, nor a folder still being read.
+fn may_ask(loading: bool, volume: Volume) -> bool { !loading && !volume.slow() }
+
 /// System image-list index of `path`; an item inside a .zip takes the archive's icon.
 fn info_icon(path: &PathBuf, is_dir: bool) -> i32 {
+    // a computer (`\\server`) has a stock icon; anything else there is judged by its name
+    if unc_server(path).is_none() && !may_ask(false, location::of(path)) { return general_icon(&path.to_string_lossy(), is_dir); }
     let idx = icon_of(path, is_dir);
     if idx >= 0 { idx } else { zipx::split_zip(path).map_or(-1, |(arc, _)| icon_of(&arc, false)) }
 }
@@ -138,8 +144,8 @@ pub(super) fn snapshot() -> Info {
         Some((title, kind, cap)) => (title, drive_fields(kind, cap)),
         None => (label(&dir), vec![Field { cap: type_label(), val: type_text(&dir.to_string_lossy(), true) }, Field { cap: location_label(), val: location_of(&dir) }]),
     };
-    let there = !listing::loading(); // a slow disk is not asked while it reads the folder
-    if there && !zip_or_portable && !dir.to_string_lossy().starts_with(r"\\") {
+    let there = may_ask(listing::loading(), location::of(&dir));
+    if there && !zip_or_portable {
         let date = fs::metadata(&dir).map(|m| date_text(m.last_write_time())).unwrap_or_default();
         if !date.is_empty() { fields.push(Field { cap: modified_label(), val: date }); }
     }
@@ -201,6 +207,13 @@ pub(super) fn inside(r: &RECT, x: i32, y: i32) -> bool { x >= r.left && x < r.ri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_share_or_cloud_folder_is_not_asked_about_on_a_click() {
+        for volume in [Volume::Network, Volume::Program] { assert!(!may_ask(false, volume)); }
+        assert!(may_ask(false, Volume::Local));
+        assert!(!may_ask(true, Volume::Local), "still being read");
+    }
 
     #[test]
     fn a_drive_tells_its_size_and_what_is_left() {

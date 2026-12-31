@@ -94,7 +94,7 @@ static FENCES: Mutex<Vec<Fence>> = Mutex::new(Vec::new());
 static LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static CLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static IN_MOVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // a fence drag is applying SetWindowPos right now
-static ICONS: Mutex<Vec<(String, i32)>> = Mutex::new(Vec::new()); // file path -> system image-list index, kept while the session runs
+static ICONS: icons::Cache = Mutex::new(Vec::new()); // file path -> system image-list index, kept while the session runs
 pub(crate) const WM_PROBE: u32 = crate::wm::WM_FENCE_PROBE; // watchdog -> chrome: "are you still pumping messages?"
 pub(crate) static PROBE_DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -192,6 +192,7 @@ mod layout;
 mod snap;
 mod mirror;
 mod surface;
+mod icons;
 mod painting;
 mod text;
 mod sheet_menu;
