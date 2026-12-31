@@ -178,20 +178,28 @@ pub(crate) fn bar_install() -> Result<(), String> {
         put(&d.join("oxid-settings.exe"), &bar_dir().join("oxid-settings.exe"))?;
         widget_install(&d.join("view-bar-spotify.exe"));
         let dst = bar_dir().join("topbar.exe");
-        let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);
-        put(&d.join("topbar.exe"), &dst)?;
+        // rs-shell can reopen a watched executable as soon as its process exits.
+        staged(&d.join("topbar.exe"))?;
+        staged(&d.join("reshell.exe"))?;
+        update::place_watched(&d.join("topbar.exe"), &dst, &put, || {
+            let _ = run("taskkill", &["/f", "/im", "topbar.exe"]);
+        })?;
         fs::create_dir_all(tm_dir()).map_err(|e| e.to_string())?;
         put(&d.join("rs-du.exe"), &tm_dir().join("rs-du.exe"))?; // topbar menu "Чистильщик диска"
         let rsh = bar_dir().join("reshell.exe"); // Win+1/2/3 desktop hotkeys, no args = hotkeys
-        let _ = run("taskkill", &["/f", "/im", "reshell.exe"]);
-        put(&d.join("reshell.exe"), &rsh)?;
+        update::place_watched(&d.join("reshell.exe"), &rsh, &put, || {
+            let _ = run("taskkill", &["/f", "/im", "reshell.exe"]);
+        })?;
         if logon_task("reshell", &rsh) {
             let _ = reg_del_val(RUN_KEY, "reshell");
         } else {
             reg_add_str(RUN_KEY, "reshell", &format!("\"{}\"", rsh.display()))?; // fallback
         }
         let _ = winrust_common::launch::program(&rsh.to_string_lossy());
-        run(dst.to_str().unwrap(), &["--restore"])?; // clean state in case a killed instance left the taskbar hidden
+        // A supervisor may already have brought the bar back. Restoring then undoes its work area and theme.
+        if winrust_common::proc::pids("topbar.exe").is_empty() {
+            run(dst.to_str().unwrap(), &["--restore"])?;
+        }
         // The bar runs elevated (a task with the highest run level starts it at logon without a UAC prompt): that lets it close
         // elevated windows and click elevated apps' tray icons. It starts everything else through explorer, i.e. unelevated.
         // Fallback when the task cannot be made: the plain Run key and a normal-rights bar.

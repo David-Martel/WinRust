@@ -196,7 +196,7 @@ It rebuilds the plugins, refreshes `payload\` and runs `plugin-launcher update <
 the person presses Yes. Do not bypass UAC or change its settings. Afterwards:
 
 1. Read the end of `%ProgramData%\plugin-launcher\install.log` (UTF-8). Success is `<plugin>: updated`; warnings follow `|`; failure is `ERROR`.
-2. Check the process runs (`Get-Process topbar,reshell` and so on).
+2. Check the process runs (`Get-Process topbar,reshell` and so on). For topbar, compare `Get-FileHash payload/topbar.exe` with the hash of `(Get-Process topbar).Path` and confirm the process restarted. The [installer](../../src/install/topbar.rs) swaps each watched executable under the update lock before stopping it. Otherwise the supervisor can reopen the old file before the copy finishes. [The regression tests](../../tests/update_engine.rs) simulate an immediate restart and a failed replacement.
 3. If there is no `updated` or there is an error, show the text to the person. Do not delete files or repair the registry yourself.
 
 `update` is only for a plugin that is already installed. `install`, `uninstall` and `rollback` only on a direct request.
