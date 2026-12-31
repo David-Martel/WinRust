@@ -159,12 +159,15 @@ fn a_reply_that_does_not_hold_its_records_is_refused() {
     assert_eq!(names(&two[..20]), None, "half a record");
 }
 
-/// Both ways in turns: `WINRUST_BENCH_FOLDER=<folder> cargo test --release -p rust-explorer -- --ignored --nocapture listing_both_ways`.
+/// Both ways in turns, and the same rows from each, for any folder (a share, say):
+/// `WINRUST_BENCH_FOLDER=<folder> cargo test --release -p rust-explorer -- --ignored --nocapture listing_both_ways`.
 #[test]
 #[ignore = "manual benchmark"]
 fn listing_both_ways() {
     let Some(d) = std::env::var_os("WINRUST_BENCH_FOLDER").map(PathBuf::from) else { return };
     let rounds = 31;
+    assert_eq!(before(&d, false), after(&d, false));
+    assert_eq!(before(&d, true), after(&d, true));
     let mut ms = [Vec::new(), Vec::new()];
     for round in 0..=rounds {
         for k in [round % 2, 1 - round % 2] {

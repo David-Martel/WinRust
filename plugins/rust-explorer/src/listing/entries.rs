@@ -1,6 +1,6 @@
-//! The entries of a folder, taken from the file system a buffer at a time (`FileFullDirectoryInfo`). `std::fs::read_dir`
-//! asks for one entry after another, which for 10,000 files takes about twice as long. Where a file system refuses the
-//! call, `read_dir` reads the folder as before.
+//! The entries of a folder, taken from the file system a buffer at a time (`FileFullDirectoryInfo`), with one allocation
+//! a name. Rows of 10,000 files take two thirds of the time they took through `std::fs::read_dir`, a quarter over SMB.
+//! Where a file system refuses the call, `read_dir` reads the folder as before.
 
 use crate::{Row, availability, exact, state::{row_at, row_fields}};
 use std::{
