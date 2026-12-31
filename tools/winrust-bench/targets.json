@@ -494,6 +494,20 @@
       "expect": { "exact_tests_passed": 2 }
     },
     {
+      "id": "unit-mft-table",
+      "target_id": "wiztree-rsdu",
+      "lane": "unit",
+      "tier": "fast",
+      "description": "Put a $MFT in many pieces together from paged answers, refuse answers that do not fit and report a table cut short.",
+      "program": "cargo",
+      "args": ["test", "--locked", "-p", "winrust-common", "--lib", "mft_extents::"],
+      "cwd": ".",
+      "timeout_secs": 240,
+      "requires_admin": false,
+      "requires_live_vm": false,
+      "expect": { "exact_tests_passed": 5 }
+    },
+    {
       "id": "unit-wintools",
       "target_id": "wintools",
       "lane": "unit",

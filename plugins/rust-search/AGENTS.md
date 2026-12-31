@@ -30,7 +30,9 @@ latency. Run `cargo test --locked --bin rs` here for the [candidate tests](src/s
 The [snapshot reader](src/index/snapshot.rs) takes ownership of the serialized bytes
 on NTFS and ReFS. It checks table lengths, live counts, links and UTF-8 before moving
 the name arena over the decoded tables. Keep the RSIDX002 format and arena-relative
-offsets stable. Run `cargo test --locked --bin rs snapshot` for round trips and malformed
+offsets stable. A snapshot the journal has run past still answers at the start while the drive is scanned again, so
+[`save_pause`](src/ntfs.rs) can write large indexes less often: about 11 GB a day at most per drive.
+Run `cargo test --locked --bin rs snapshot` for round trips and malformed
 inputs. From the repository root, measure peak working set including the original
 index with `cargo run --locked -p winrust-bench -- run --case bench-search-snapshot --warmup 2 --iterations 11`.
 This [fixture](src/main.rs) uses synthetic names and needs no running search service.

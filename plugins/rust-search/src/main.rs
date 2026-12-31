@@ -76,8 +76,7 @@ fn start_ntfs_service(drive: char) -> Result<(Arc<Mutex<Shared>>, bool, usize), 
     thread::spawn(move || maintain(drive, sh));
     let sh = idx.clone();
     thread::spawn(move || loop {
-        save(drive, &sh);
-        thread::sleep(SAVE_EVERY);
+        thread::sleep(save_pause(save(drive, &sh)));
     });
     Ok((idx, loaded, count))
 }
