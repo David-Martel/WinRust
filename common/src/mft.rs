@@ -20,6 +20,11 @@ pub enum IssueKind { Open, List, PathTooLong, InvalidEntry, WorkerStart, DeviceQ
 pub struct ScanIssue { pub path: String, pub kind: IssueKind, pub code: u32 }
 
 impl ScanIssue {
+    /// `left`: what `Table::each` could not reach. The sizes and names of the files recorded there are missing.
+    pub fn table_cut_short(drive: char, left: u64) -> Option<Self> {
+        (left > 0).then(|| ScanIssue { path: format!("{drive}:\\$MFT"), kind: IssueKind::List, code: ERROR_MORE_DATA })
+    }
+
     pub fn message(&self) -> String {
         match self.kind {
             IssueKind::Open => tf!("не удалось открыть {0} (код {1}); пропущено", "Could not open {0} (error {1}); skipped", ar: "تعذر فتح {0} (الخطأ {1})؛ تم التخطي", ja: "{0} を開けませんでした (エラー {1})。スキップしました", pt: "Não foi possível abrir {0} (erro {1}); ignorado", zh: "无法打开 {0}（错误 {1}）；已跳过", cs: "Nepodařilo se otevřít {0} (chyba {1}); přeskočeno", es: "No se pudo abrir {0} (error {1}); omitido", de: "{0} konnte nicht geöffnet werden (Fehler {1}); übersprungen", fr: "Impossible d’ouvrir {0} (erreur {1}) ; ignoré", tr: "{0} açılamadı (hata {1}); atlandı", tw: "無法開啟 {0}（錯誤 {1}）；已略過", ko: "{0}을(를) 열 수 없습니다(오류 {1}). 건너뜁니다", uk: "не вдалося відкрити {0} (код {1}); пропущено", pl: "Nie można otworzyć {0} (błąd {1}); pominięto", self.path, self.code),
@@ -164,7 +169,7 @@ fn is_ntfs(drive: char) -> Option<bool> {
     Some(String::from_utf16_lossy(&fs[..len]).eq_ignore_ascii_case("NTFS"))
 }
 
-fn scan_mft(drive: char) -> Result<HashMap<u32, Rec>, String> {
+fn scan_mft(drive: char) -> Result<ScanResult, String> {
     let path: Vec<u16> = format!("\\\\.\\{drive}:").encode_utf16().chain([0]).collect();
     let h = unsafe { CreateFileW(path.as_ptr(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, ptr::null(), OPEN_EXISTING, 0, ptr::null_mut()) };
     if h == INVALID_HANDLE_VALUE { return Err(tf!("не удалось открыть том {0}: (нужны права администратора), код {1}", "cannot open volume {0}: (run as administrator), error {1}", ar: "تعذر فتح وحدة التخزين {0}: (شغّل كمسؤول)، الخطأ {1}", ja: "ボリューム {0}: を開けません (管理者として実行してください)、エラー {1}", pt: "não foi possível abrir o volume {0}: (execute como administrador), erro {1}", zh: "无法打开卷 {0}:（请以管理员身份运行），错误 {1}", es: "no se puede abrir el volumen {0}: (ejecuta como administrador), error {1}", de: "Volume {0}: kann nicht geöffnet werden (als Administrator ausführen), Fehler {1}", tr: "{0} birimi açılamadı: (yönetici olarak aç), hata {1}", tw: "無法開啟磁碟區 {0}:（請以系統管理員身分執行），錯誤 {1}", uk: "не вдалося відкрити том {0}: (потрібні права адміністратора), код {1}", pl: "nie można otworzyć woluminu {0}: (uruchom jako administrator), błąd {1}", drive, unsafe { GetLastError() })); }
@@ -172,19 +177,19 @@ fn scan_mft(drive: char) -> Result<HashMap<u32, Rec>, String> {
     let table = Table::open(h.0, drive)?;
     let mut recs = HashMap::with_capacity(table.records() / 2);
     let (mut seen, mut magic) = (0u32, 0u32);
-    table.each(h.0, |idx, c| {
+    let left = table.each(h.0, |idx, c| {
         seen += 1;
         magic += (&c[..4] == b"FILE") as u32;
         if let Some((base, r)) = parse(c) { merge(&mut recs, if base == 0 { idx } else { base as u32 }, r); }
     })?;
     recs.retain(|_, r| !r.name.is_empty()); // no $FILE_NAME anywhere (e.g. attribute list in a record we never saw)
     eprintln!("mft: {seen} slots read, {magic} with FILE magic, {} named", recs.len());
-    Ok(recs)
+    Ok(ScanResult { recs, issues: ScanIssue::table_cut_short(drive, left).into_iter().collect() })
 }
 
 pub fn scan_detailed(drive: char) -> Result<ScanResult, String> {
     if is_ntfs(drive) == Some(false) { return scan_tree(drive); }
-    scan_mft(drive).map(|recs| ScanResult { recs, issues: Vec::new() })
+    scan_mft(drive)
 }
 
 pub fn scan(drive: char) -> Result<HashMap<u32, Rec>, String> {
