@@ -58,8 +58,9 @@ pub(crate) static SAVER: AtomicBool = AtomicBool::new(false);
 
 /// The colour of the PC's battery: green while plugged in, red at 15 % or less, yellow with the power saver on, `normal`
 /// otherwise. Charging and the low warning outrank the saver, as they do on Windows. Plugged in is not green when that
-/// would hide trouble: red while there is no reserve, yellow while the battery runs down all the same.
+/// would hide trouble: red while there is no reserve, yellow while the battery runs down all the same or its level is not known.
 pub(crate) fn battery_color(pct: i32, ac: bool, saver: bool, normal: u32) -> u32 {
+    if crate::bat_doubt::doubted() { return WARN; }
     color_of(pct, ac, saver, crate::lowbat::losing(), normal)
 }
 

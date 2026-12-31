@@ -186,7 +186,7 @@ pub(super) unsafe fn view_sig() -> u64 {
         }
     });
     let p = pal();
-    (uncombine(), GetForegroundWindow() as usize, BAT.get(), (CHARGING.load(Relaxed), SAVER.load(Relaxed), crate::lowbat::losing()), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts()).hash(&mut h);
+    (uncombine(), GetForegroundWindow() as usize, BAT.get(), (CHARGING.load(Relaxed), SAVER.load(Relaxed), crate::lowbat::losing(), crate::bat_doubt::doubted()), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts()).hash(&mut h);
     (style().name(), p.bg, p.text, p.accent, i18n::style::bar_opacity(), opt(Opt::OpaqueMaximized), opt(Opt::FlatBar), opt(Opt::NoTrayLine), i18n::style::glass_cfg(), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
     PINS.with_borrow(|pins| pins.iter().for_each(|p| (p.icon as usize, p.file_manager).hash(&mut h)));
     tray::drawn_sig(&mut h);

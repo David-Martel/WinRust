@@ -1,5 +1,7 @@
-//! Battery, power plan and drive space: documented Win32 calls (GetSystemPowerStatus, powrprof, GetDiskFreeSpaceExW).
-use std::ptr::{null, null_mut};
+//! Battery, power plan and drive space: documented Win32 calls (GetSystemPowerStatus, powrprof, GetDiskFreeSpaceExW) and
+//! the battery driver (`winrust_common::battery`).
+use std::{ptr::{null, null_mut}, sync::Mutex, time::{Duration, Instant}};
+use winrust_common::battery::Reading;
 use windows_sys::{
     Win32::{Foundation::*, Storage::FileSystem::*, System::Power::*},
     core::GUID,
@@ -35,7 +37,49 @@ pub fn battery_text() -> String {
     if unsafe { GetSystemPowerStatus(&mut s) } == 0 {
         return "?".into();
     }
+    if doubted() {
+        return tf!("неизвестно (Windows: {}%)", "Unknown (Windows says {}%)", ar: "غير معروف (Windows: {}%)", ja: "不明 (Windows の報告: {}%)", pt: "Desconhecido (Windows: {}%)", zh: "未知（Windows 报告 {}%）", cs: "Neznámá (Windows: {} %)", es: "Desconocido (Windows: {}%)", de: "Unbekannt (Windows: {} %)", fr: "Inconnu (Windows : {} %)", tr: "Bilinmiyor (Windows: %{})", tw: "不明（Windows 回報 {}%）", ko: "알 수 없음(Windows: {}%)", uk: "Невідомо (Windows: {}%)", pl: "Nieznany (Windows: {}%)", s.BatteryLifePercent);
+    }
     battery(s.ACLineStatus, s.BatteryFlag, s.BatteryLifePercent)
+}
+
+/// The driver's own reading, asked at most every 20 s: the page is drawn far more often, and the firmware answers.
+fn driver() -> Option<Reading> {
+    static LAST: Mutex<Option<(Instant, Option<Reading>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, r)) = *last && at.elapsed() < Duration::from_secs(20) { return r; }
+    let r = winrust_common::battery::read();
+    *last = Some((Instant::now(), r));
+    r
+}
+
+/// The battery's voltage shows that Windows' percentage is wrong.
+fn doubted() -> bool { driver().is_some_and(|r| r.doubtful()) }
+
+/// "60 of 89090 mWh, 14.75 V, 2 cycles, not charging": what the driver says, below the row of Windows' percentage.
+fn detail(r: &Reading) -> Option<String> {
+    let mut words = vec![tf!("{} из {} мВт·ч", "{} of {} mWh", ar: "{} من {} mWh", ja: "{} / {} mWh", pt: "{} de {} mWh", zh: "{} / {} mWh", cs: "{} z {} mWh", es: "{} de {} mWh", de: "{} von {} mWh", fr: "{} sur {} mWh", tr: "{} / {} mWh", tw: "{} / {} mWh", ko: "{} / {} mWh", uk: "{} з {} мВт·год", pl: "{} z {} mWh", r.now_mwh?, r.full_mwh)];
+    if let Some(mv) = r.millivolts { words.push(format!("{}.{:02} V", mv / 1000, mv % 1000 / 10)); }
+    match r.milliwatts {
+        Some(w) if w != 0 => words.push(format!("{}{}.{} W", if w < 0 { "−" } else { "+" }, w.unsigned_abs() / 1000, w.unsigned_abs() % 1000 / 100)),
+        _ if r.not_charging() => words.push(t!("не заряжается", "not charging", ar: "لا تُشحن", ja: "充電していません", pt: "não está carregando", zh: "未充电", cs: "nenabíjí se", es: "no se está cargando", de: "lädt nicht", fr: "ne se charge pas", tr: "şarj olmuyor", tw: "未充電", ko: "충전 안 됨", uk: "не заряджається", pl: "nie ładuje się").into()),
+        _ => {}
+    }
+    if r.cycles > 0 { words.push(tf!("циклов: {}", "cycles: {}", ar: "الدورات: {}", ja: "サイクル数: {}", pt: "ciclos: {}", zh: "循环次数：{}", cs: "cykly: {}", es: "ciclos: {}", de: "Zyklen: {}", fr: "cycles : {}", tr: "döngü: {}", tw: "循環次數：{}", ko: "사이클: {}", uk: "циклів: {}", pl: "cykle: {}", r.cycles)); }
+    Some(words.join(" · "))
+}
+
+/// The battery's row with the driver's reading as its hint.
+pub(crate) fn with_detail(row: crate::Row) -> crate::Row {
+    match driver().as_ref().and_then(detail) {
+        Some(d) => crate::rows::hinted(row, &d),
+        None => row,
+    }
+}
+
+/// The charge for the overview.
+pub fn percent_text() -> Option<String> {
+    percent().map(|p| if doubted() { "?".into() } else { format!("{p}%") })
 }
 
 /// The battery's charge; None without a battery.
@@ -302,6 +346,14 @@ mod tests {
         assert_eq!(size(2 << 40), "2.00 TB");
         assert_eq!((size(1 << 30), size(12 << 20)), ("1.0 GB".into(), "12.0 MB".into()));
         assert_eq!((size(1500), size(1), size(0)), ("2 KB".into(), "1 KB".into(), "0 KB".into()));
+    }
+
+    #[test]
+    fn the_drivers_reading_is_told_in_one_line() {
+        let r = Reading { full_mwh: 89_090, now_mwh: Some(60), millivolts: Some(14_749), milliwatts: Some(0), cycles: 2, on_line: true, charging: true, design_mwh: 90_000 };
+        assert_eq!(detail(&r).unwrap(), "60 из 89090 мВт·ч · 14.74 V · не заряжается · циклов: 2");
+        assert!(detail(&Reading { milliwatts: Some(-12_340), ..r }).unwrap().contains("−12.3 W"));
+        assert_eq!(detail(&Reading { now_mwh: None, ..r }), None);
     }
 
     #[test]

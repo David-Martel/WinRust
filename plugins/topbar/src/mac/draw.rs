@@ -187,7 +187,7 @@ pub(crate) unsafe fn paint(dc: HDC, cr: RECT, fonts: [HFONT; 4]) {
         }
         if st.pct >= 0 {
             SelectObject(dc, f_small);
-            text(dc, &format!("{pct}%"), RECT { left: tb.left + st.pct, top, right: tb.right + sc(40), bottom: bot }, ink, DT_LEFT | DT_NOCLIP);
+            text(dc, &crate::bat_doubt::pct_text(pct), RECT { left: tb.left + st.pct, top, right: tb.right + sc(40), bottom: bot }, ink, DT_LEFT | DT_NOCLIP);
         }
     }
     if st.dev_n > 0 {
