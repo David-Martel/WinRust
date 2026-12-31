@@ -92,6 +92,8 @@ pub(crate) struct Fence {
 }
 
 static FENCES: Mutex<Vec<Fence>> = Mutex::new(Vec::new());
+#[cfg(test)]
+static FENCES_TEST: Mutex<()> = Mutex::new(()); // held by the tests that put their own fences there
 static LOADED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static CLASS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static IN_MOVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false); // a fence drag is applying SetWindowPos right now
@@ -196,6 +198,7 @@ mod surface;
 mod icons;
 mod painting;
 mod prune;
+mod readers;
 mod text;
 mod sheet_menu;
 mod merging;

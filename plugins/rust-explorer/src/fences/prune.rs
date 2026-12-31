@@ -3,7 +3,7 @@
 use super::*;
 use std::collections::HashSet;
 
-static PRUNING: mirror::Reading = Mutex::new(Vec::new());
+static PRUNING: readers::Readers = Mutex::new(Vec::new());
 
 /// The names in a desktop folder, in lower case. None: it could not be listed.
 fn listed_names(dir: &Path) -> Option<HashSet<String>> {
@@ -30,7 +30,8 @@ pub(crate) fn prune_missing_item_members() {
     if dirs.is_empty() { return; }
     // a desktop redirected to a share or slow drive is listed by a worker
     if dirs.iter().any(|d| winrust_common::location::of(d).slow()) {
-        mirror::behind(&PRUNING, PathBuf::new(), true, move |_| prune(&dirs));
+        // the worker keeps this closure, so it asks for the folders itself: the desktop may be moved meanwhile
+        readers::ask(&PRUNING, PathBuf::new(), true, |_| prune(&sh::desktop_dirs()));
     } else {
         prune(&dirs);
     }

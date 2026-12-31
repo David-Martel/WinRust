@@ -150,34 +150,8 @@ fn poll_sheet_folder(sheet: &mut Sheet) -> bool {
     wants_read(sheet, Instant::now()) && refresh_sheet_folder(sheet)
 }
 
-/// The folders a worker is at, each with "read it once more". One worker a folder, so a share that hangs holds one thread.
-pub(super) type Reading = Mutex<Vec<(PathBuf, bool)>>;
-static READING: Reading = Mutex::new(Vec::new());
-
-/// Runs `work` for `folder` on a worker, unless one is still at it: then `again` has that one run it once more when it
-/// is done. False: no worker was started.
-pub(super) fn behind(reading: &'static Reading, folder: PathBuf, again: bool, mut work: impl FnMut(&Path) + Send + 'static) -> bool {
-    let lock = move || reading.lock().unwrap_or_else(|e| e.into_inner());
-    {
-        let mut at = lock();
-        if let Some(r) = at.iter_mut().find(|r| r.0 == folder) {
-            r.1 |= again;
-            return false;
-        }
-        at.push((folder.clone(), false));
-    }
-    let done = folder.clone();
-    let spawned = std::thread::Builder::new().spawn(move || loop {
-        work(&folder);
-        let mut at = lock();
-        match at.iter_mut().find(|r| r.0 == folder) {
-            Some(r) if r.1 => r.1 = false,
-            _ => return at.retain(|r| r.0 != folder),
-        }
-    });
-    if spawned.is_err() { lock().retain(|r| r.0 != done); }
-    spawned.is_ok()
-}
+/// The workers of the mirrored folders.
+static READING: readers::Readers = Mutex::new(Vec::new());
 
 /// On a worker: reads `folder` with no lock held, then gives it to the sheets that still mirror it.
 fn read_into_fences(folder: &Path) {
@@ -214,9 +188,13 @@ pub(crate) fn refresh_folder_sheets() { read_folder_sheets(None); }
 pub(crate) fn poll_folder_sheets() { read_folder_sheets(Some(Instant::now())); }
 
 fn read_folder_sheets(now: Option<Instant>) {
-    let folders = FENCES.lock().map(|f| folders_to_read(f.iter().flat_map(|f| f.sheets.iter()), now)).unwrap_or_default();
+    let Ok(fences) = FENCES.lock() else { return };
+    let sheets = || fences.iter().flat_map(|f| f.sheets.iter());
+    let (due, mirrored) = (folders_to_read(sheets(), now), folders_to_read(sheets(), None));
+    drop(fences);
+    readers::keep(&READING, &mirrored); // a folder no sheet mirrors any more loses its worker
     // asked by name (no `now`), a folder being read is read again: the reading may have begun before the change
-    for folder in folders { behind(&READING, folder, now.is_none(), read_into_fences); }
+    for folder in due { readers::ask(&READING, folder, now.is_none(), read_into_fences); }
 }
 
 /// Sorts a sheet's items in place with the same `listing::sort_rows` rules and real file metadata as the desktop's
@@ -359,26 +337,79 @@ mod watch_tests {
         assert_eq!(folders_to_read([&sheet, &other].into_iter(), Some(Instant::now())), [PathBuf::from(r"G:\same")]);
     }
 
-    #[test]
-    fn a_folder_that_hangs_is_read_by_one_worker_and_the_desktop_goes_on() {
-        static AT: Reading = Mutex::new(Vec::new());
-        let (release, held) = std::sync::mpsc::channel::<()>();
-        let (ended, end) = std::sync::mpsc::channel();
-        let folder = PathBuf::from(r"G:\hangs");
-        let started = behind(&AT, folder.clone(), false, move |_| {
-            let released = held.recv_timeout(Duration::from_secs(5)).is_ok();
-            ended.send(released).ok();
-        });
-        assert!(started && end.try_recv().is_err(), "the caller does not wait for the folder");
-        assert!(!behind(&AT, folder.clone(), false, |_| panic!("a second worker for one folder")));
-        assert!(!behind(&AT, folder.clone(), true, |_| panic!("a second worker for one folder")));
-        release.send(()).ok();
-        release.send(()).ok();
-        for pass in ["the first reading", "once more, as asked"] {
-            assert_eq!(end.recv_timeout(Duration::from_secs(10)), Ok(true), "{pass}");
+    /// A fence on the desktop that mirrors `folder`, until dropped.
+    struct OnDesktop(PathBuf, #[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+    impl OnDesktop {
+        fn new(folder: &Path) -> OnDesktop {
+            let alone = FENCES_TEST.lock().unwrap_or_else(|e| e.into_inner());
+            let mut sheet = Sheet::new("mirror");
+            sheet.folder = Some(folder.into());
+            let fence = Fence { sheets: vec![sheet], active: 0, x: 0, y: 0, w: 300, h: 260, hwnd: std::cell::Cell::new(0), sel: Default::default() };
+            FENCES.lock().unwrap().push(fence);
+            OnDesktop(folder.into(), alone)
         }
-        let until = Instant::now() + Duration::from_secs(10);
-        while !behind(&AT, folder.clone(), false, |_| {}) { assert!(Instant::now() < until, "never free again"); std::thread::yield_now(); }
+
+        fn remove(&self) {
+            if let Ok(mut f) = FENCES.lock() { f.retain(|f| !f.sheets.iter().any(|s| s.folder.as_ref() == Some(&self.0))); }
+        }
+
+        fn sheet<R>(&self, look: impl FnOnce(&Sheet) -> R) -> R {
+            let found = FENCES.lock().unwrap().iter().flat_map(|f| &f.sheets).find(|s| s.folder.as_ref() == Some(&self.0)).map(look);
+            found.expect("the mirror") // not under the lock
+        }
+
+        /// The first read, as the desktop's tick asks for it; then long enough for a thread that ends after it to be gone.
+        fn read_once(&self) {
+            poll_folder_sheets();
+            until("never read", || self.sheet(|s| !s.items.is_empty()));
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    impl Drop for OnDesktop {
+        fn drop(&mut self) { self.remove(); }
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while !done() {
+            assert!(Instant::now() < end, "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Windows cancels a change notification when the thread that asked for it ends, and signals the handle at once.
+    #[test]
+    fn a_folder_read_by_a_worker_is_not_read_again_while_nothing_changes() -> std::io::Result<()> {
+        let owned = OwnedDir::new("quiet")?;
+        fs::write(owned.0.join("a"), "")?;
+        let fence = OnDesktop::new(&owned.0);
+        fence.read_once();
+        let watch = || fence.sheet(|s| s.watch.as_ref().map(|w| (w.quiet(), w.started)));
+        let armed = watch();
+        assert!(armed.is_some_and(|w| w.0), "the watch is signalled with nothing changed");
+        poll_folder_sheets();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(watch(), armed, "a quiet folder was read again");
+        fence.remove();
+        poll_folder_sheets();
+        assert!(!readers::serves(&READING, &owned.0), "the worker of a folder no sheet mirrors stays");
+        Ok(())
+    }
+
+    #[test]
+    fn a_change_in_a_mirrored_folder_is_noticed_at_the_next_tick() -> std::io::Result<()> {
+        let owned = OwnedDir::new("noticed")?;
+        fs::write(owned.0.join("a"), "")?;
+        let fence = OnDesktop::new(&owned.0);
+        fence.read_once();
+        fs::write(owned.0.join("b"), "")?;
+        until("the change is not read", || {
+            poll_folder_sheets();
+            fence.sheet(|s| s.items == ["a", "b"])
+        });
+        Ok(())
     }
 
     #[test]
