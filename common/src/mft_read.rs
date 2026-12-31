@@ -1,5 +1,5 @@
 //! Raw reading of a volume's $MFT and of the names in its records.
-use crate::{mft::{MASK, data_runs, fixup, rd}, t, tf};
+use crate::{mft::{MASK, data_runs, fixup, rd}, mft_extents, t, tf};
 use std::{mem::size_of, ptr};
 use windows_sys::Win32::{Foundation::*, Storage::FileSystem::*, System::{IO::DeviceIoControl, Ioctl::*}};
 
@@ -24,13 +24,19 @@ impl Table {
         // the ioctl already hands back a record with the fixups undone (raw reads below do not)
         let runs = data_runs(&rec0).ok_or_else(|| t!("в записи $MFT нет потоков $DATA", "no $DATA runs in the $MFT record", ja: "$MFT レコードに $DATA のランがありません", pt: "não há runs $DATA no registro $MFT", zh: "$MFT 记录里没有 $DATA 数据运行", es: "el registro de $MFT no tiene tramos de $DATA", de: "keine $DATA-Läufe im $MFT-Eintrag", tr: "$MFT kaydında $DATA akışı yok", tw: "$MFT 記錄中沒有 $DATA 資料區段", uk: "у записі $MFT немає потоків $DATA", pl: "brak przebiegów $DATA w rekordzie $MFT").to_string())?;
         if vd.MftValidDataLength <= 0 { return Err(t!("размер таблицы MFT равен нулю", "the MFT valid data length is zero", tw: "MFT 有效資料長度為零", uk: "розмір таблиці MFT дорівнює нулю", es: "la longitud de datos válidos de la MFT es cero", de: "Die gültige Datenlänge der MFT ist null", pl: "długość prawidłowych danych MFT wynosi zero").to_string()); }
-        Ok(Self { runs, cluster: cl, record: rs, bytes: vd.MftValidDataLength as u64 })
+        let bytes = vd.MftValidDataLength as u64;
+        // asked after the length was: a table that grows meanwhile is still covered
+        let runs = mft_extents::whole(runs, bytes, cl, || mft_extents::of_drive(drive));
+        Ok(Self { runs, cluster: cl, record: rs, bytes })
     }
 
     pub fn records(&self) -> usize { self.bytes as usize / self.record }
 
+    /// How many bytes of the table are out of reach: 0, unless it is in very many pieces and Windows did not tell where they all are.
+    pub fn unread(&self) -> u64 { self.bytes.saturating_sub(mft_extents::reach(&self.runs, self.cluster)) }
+
     /// `f(record number, raw record)` over the table as it is on the disk, fixups not undone. Returns how many bytes of it were
-    /// out of reach: a table in very many pieces keeps the places of some of them outside its first record.
+    /// out of reach (see `unread`).
     pub fn each(&self, h: HANDLE, mut f: impl FnMut(u32, &mut [u8])) -> Result<u64, String> {
         let (rs, mut left) = (self.record, self.bytes);
         let (mut idx, mut buf) = (0u32, vec![0u8; 4 << 20]);
