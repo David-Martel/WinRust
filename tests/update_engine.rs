@@ -104,6 +104,31 @@ fn swaps_outdated_exe_installs_companion_and_records_version() {
 }
 
 #[test]
+fn a_watcher_restarting_immediately_sees_the_new_bar() {
+    let root = temp_root("watcher");
+    let (new, dst) = (root.join("new.exe"), root.join("topbar.exe"));
+    fs::write(&dst, b"old").unwrap();
+    fs::write(&new, b"new").unwrap();
+    let mut observed = None;
+    engine::place_watched(&new, &dst, &copy_place, || observed = Some(fs::read(&dst).unwrap())).unwrap();
+    assert_eq!(observed.as_deref(), Some(b"new".as_slice()));
+    assert_eq!(fs::read(root.join("topbar.exe.old")).unwrap(), b"old");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn failed_placement_keeps_the_watched_bar_running() {
+    let root = temp_root("watcher-error");
+    let (missing, dst) = (root.join("missing.exe"), root.join("topbar.exe"));
+    fs::write(&dst, b"old").unwrap();
+    let mut stopped = false;
+    assert!(engine::place_watched(&missing, &dst, &copy_place, || stopped = true).is_err());
+    assert!(!stopped);
+    assert_eq!(fs::read(dst).unwrap(), b"old");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn the_installed_copy_is_replaced_while_it_runs() {
     let root = temp_root("running");
     let (new, dst) = (root.join("new.exe"), root.join("WinRust.exe"));

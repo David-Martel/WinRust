@@ -88,6 +88,13 @@ pub(crate) fn apply_targets(tmp: &Path, targets: &[PathBuf], place_missing: &imp
     Ok(())
 }
 
+/// Publish before stopping a watched program. Its supervisor may start it again immediately.
+pub(crate) fn place_watched(src: &Path, dst: &Path, put: &impl Fn(&Path, &Path) -> Result<(), String>, stop: impl FnOnce()) -> Result<(), String> {
+    place_own(src, dst, put)?;
+    stop();
+    Ok(())
+}
+
 /// Puts this installer's exe at `dst`, the installed copy the update watcher may be running from. The same exe is left
 /// alone: this runs after every plugin, and each swap of a running copy leaves an `.old` file.
 pub(crate) fn place_own(me: &Path, dst: &Path, place_missing: &impl Fn(&Path, &Path) -> Result<(), String>) -> Result<(), String> {
