@@ -11,11 +11,13 @@ pub(super) fn measure(how: How, p: &Path) -> u64 {
     }
 }
 
-pub(super) fn free_space(drive: char) -> u64 {
+/// Total free bytes on this drive. A failed query is not a zero-byte sample.
+pub(super) fn free_space(drive: char) -> Option<u64> {
     let root: Vec<u16> = format!("{drive}:\\\0").encode_utf16().collect();
     let mut free = 0;
-    unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(root.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
-    free
+    // SAFETY: root is NUL terminated, free is writable, both unused outputs are optional.
+    let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(root.as_ptr(), std::ptr::null_mut(), std::ptr::null_mut(), &mut free) };
+    (ok != 0).then_some(free)
 }
 
 pub(super) fn system_tool(name: &str, args: &[&str]) -> bool {

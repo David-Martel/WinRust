@@ -1,8 +1,69 @@
 //! Read-only path and directory inspection helpers for the cleaner.
 use crate::*;
-use std::time::Duration;
+use std::{os::windows::ffi::OsStrExt, ptr, time::Duration};
+use windows_sys::Win32::{
+    Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
+    Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        GetFileInformationByHandle, OPEN_EXISTING,
+    },
+};
+
+struct Handle(HANDLE);
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if self.0 != INVALID_HANDLE_VALUE && !self.0.is_null() {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
 
 pub(super) fn size_of(p: &Path) -> u64 { if p.is_dir() { dir_size(p) } else { p.metadata().map_or(0, |m| m.len()) } }
+
+fn norm_volume_path(raw: &str) -> String {
+    let s = raw.replace('/', "\\");
+    s.strip_prefix(r"\\?\").unwrap_or(&s).trim_end_matches('\\').to_ascii_lowercase()
+}
+
+fn same_volume_path(a: &str, b: &Path) -> bool {
+    let na = norm_volume_path(a);
+    let nb = norm_volume_path(&b.to_string_lossy());
+    !na.is_empty() && na == nb
+}
+
+fn ntfs_record_id(p: &Path) -> Option<u32> {
+    let wide: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+    let h = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            ptr::null_mut(),
+        )
+    };
+    if h == INVALID_HANDLE_VALUE { return None; }
+    let _h = Handle(h);
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::zeroed();
+    if unsafe { GetFileInformationByHandle(h, info.as_mut_ptr()) } == 0 { return None; }
+    let info = unsafe { info.assume_init() };
+    let frn = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    u32::try_from(frn & MASK).ok()
+}
+
+/// Returns the precomputed MFT subtree total for `p` when `p` resolves to a matching directory record on `drive`.
+/// Returns `None` on non-NTFS/synthetic scans or mismatches so callers fall back to `measure()`.
+pub(super) fn mft_dir_size(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char, p: &Path) -> Option<u64> {
+    if recs.is_empty() || tot.is_empty() { return None; }
+    let id = ntfs_record_id(p)?;
+    if !recs.get(&id).is_some_and(|r| r.dir) { return None; }
+    let resolved = path_of(recs, id, drive).0;
+    if !same_volume_path(&resolved, p) { return None; }
+    tot.get(&id).copied()
+}
 
 /// True when `p` or a folder above it is a symlink or junction. A user can put one in place of %TEMP%, a cache or the
 /// quarantine, and this elevated process would then delete or move what it points at.
@@ -153,6 +214,54 @@ mod tests {
         assert!(idle(&target, 30));
         assert!(!idle(&link, 30));
         fs::remove_dir(&link).unwrap();
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn same_volume_path_normalizes_case_slashes_and_verbatim_prefix() {
+        assert!(same_volume_path(r"C:\Users\Me\Cache\", Path::new(r"\\?\c:/users/me/cache")));
+        assert!(same_volume_path(r"D:\Temp", Path::new(r"d:\temp\")));
+        assert!(!same_volume_path(r"C:\Temp", Path::new(r"D:\Temp")));
+        assert!(!same_volume_path(r"C:\Temp\sub", Path::new(r"C:\Temp")));
+        assert!(!same_volume_path("", Path::new(r"C:\Temp")));
+    }
+
+    #[test]
+    fn mft_dir_size_matches_ntfs_record_and_rejects_mismatches() {
+        let d = env::temp_dir().join(format!("rs-du-test-mft-size-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let drive = d.to_string_lossy().chars().next().unwrap().to_ascii_uppercase();
+        let Some(id) = ntfs_record_id(&d) else {
+            let _ = fs::remove_dir_all(&d);
+            return;
+        };
+        let (empty_recs, empty_tot) = (HashMap::new(), HashMap::new());
+        assert_eq!(mft_dir_size(&empty_recs, &empty_tot, drive, &d), None);
+
+        // Build a synthetic parent chain matching the real temp directory path.
+        let mut recs = HashMap::new();
+        let mut tot = HashMap::new();
+        let parts: Vec<String> = d.to_string_lossy().split(['\\', '/']).skip(1).filter(|s| !s.is_empty()).map(str::to_string).collect();
+        let mut parent = ROOT;
+        let synth_base = id.wrapping_add(1_000_000).max(ROOT + 1);
+        for (i, part) in parts.iter().enumerate() {
+            let cur = if i + 1 == parts.len() { id } else { synth_base.wrapping_add(i as u32) };
+            recs.insert(cur, Rec { parent, name: part.clone(), dir: true, alloc: 0, logical: 0 });
+            parent = cur;
+        }
+        tot.insert(id, 42_000_000);
+        assert_eq!(mft_dir_size(&recs, &tot, drive, &d), Some(42_000_000));
+
+        // Reject when record is marked as a file instead of a directory.
+        recs.get_mut(&id).unwrap().dir = false;
+        assert_eq!(mft_dir_size(&recs, &tot, drive, &d), None);
+
+        // Reject when resolved path disagrees (e.g. recycled or ReFS synthetic ID collision).
+        recs.get_mut(&id).unwrap().dir = true;
+        recs.get_mut(&id).unwrap().name = "other-folder".into();
+        assert_eq!(mft_dir_size(&recs, &tot, drive, &d), None);
+
         let _ = fs::remove_dir_all(&d);
     }
 }
