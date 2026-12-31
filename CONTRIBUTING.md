@@ -41,7 +41,7 @@ $env:RC = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\rc.exe'  
 From the repository root, build the plugins and installer with:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
+powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
 This produces `target\release\plugin-launcher.exe`. Close any running `plugin-launcher.exe` before rebuilding.

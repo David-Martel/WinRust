@@ -466,7 +466,7 @@ Todo es un único espacio de trabajo de cargo (un solo `Cargo.lock`, todos los e
 
 Necesita Windows x64 y Rust estable (1.95+) con la cadena de herramientas MSVC.
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
+powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 Resultado: `target\release\plugin-launcher.exe`, con todos los plugins dentro. Cierra antes cualquier instalador en ejecución. Pruebas: `cargo test --workspace` (y `cargo test` en `plugins\rust-search`). La CI ejecuta lo mismo en cada push, tanto para x64 como para ARM64 (`.github/workflows/build.yml`).
 

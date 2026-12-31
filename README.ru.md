@@ -463,7 +463,7 @@ scripts/        сборка, обновление, релиз
 
 Нужны Windows x64 и Rust stable (1.95+) с MSVC.
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
+powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 Результат: `target\release\plugin-launcher.exe`, внутри все плагины. Закройте запущенный установщик перед сборкой. Тесты: `cargo test --workspace` (и `cargo test` в `plugins\rust-search`). CI делает то же самое при каждом пуше для x64 и ARM64 (`.github/workflows/build.yml`).
 

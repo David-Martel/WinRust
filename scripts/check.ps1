@@ -4,6 +4,7 @@
 param([Alias('p')][string]$Package, [switch]$DependenciesOnly, [switch]$Fleet)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
+. "$PSScriptRoot\build-env.ps1"
 if ($Fleet) {
     if ($DependenciesOnly -or !$Package -or $PSVersionTable.PSVersion -lt [version]'7.4') {
         throw 'Use pwsh 7.4+ with -Fleet -p <package> alone. See docs/agents/build-and-test.md.'
@@ -22,7 +23,7 @@ if (-not $Package -or $DependenciesOnly) {
     foreach ($dir in $root, "$root\plugins\rust-search") {
         Push-Location $dir
         try {
-            $tree = cargo tree --locked --workspace --depth 0 --prefix none -i sha2 -i zip
+            $tree = Invoke-WinRustCargo @('tree', '--locked', '--workspace', '--depth', '0', '--prefix', 'none', '-i', 'sha2', '-i', 'zip')
             $versions = @($tree | Where-Object { $_ -match '^(sha2|zip) v' } | Sort-Object)
             if ($LASTEXITCODE -or $versions.Count -ne 2 -or $versions[0] -notlike 'sha2 v*' -or $versions[1] -notlike 'zip v*') {
                 throw "Missing or ambiguous shared dependency in $dir"
@@ -45,8 +46,8 @@ if ($Package) { $runs = , @($root, @('-p', $Package)) } else {
 foreach ($r in $runs) {
     Push-Location $r[0]
     $sel = $r[1]
-    cargo clippy --locked @sel --all-targets -- -D warnings; $c = $LASTEXITCODE
-    if (-not $c) { cargo test --locked @sel; $c = $LASTEXITCODE }
+    Invoke-WinRustCargo (@('clippy', '--locked') + $sel + @('--all-targets', '--', '-D', 'warnings')); $c = $LASTEXITCODE
+    if (-not $c) { Invoke-WinRustCargo (@('test', '--locked') + $sel); $c = $LASTEXITCODE }
     Pop-Location
     if ($c) { Write-Host "check: FAILED in $($r[0])" -ForegroundColor Red; exit 1 }
 }
