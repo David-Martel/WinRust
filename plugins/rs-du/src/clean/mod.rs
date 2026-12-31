@@ -146,6 +146,7 @@ fn select(s: &str, sel: &mut [bool]) {
 }
 
 
+mod accounting;
 mod own_bin;
 mod paths;
 mod quarantine;
@@ -218,7 +219,7 @@ pub fn clean(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char, app
     }
     let mut sel: Vec<bool> = items.iter().map(|i| all || if safe_only { i.risk == Risk::Safe } else { i.risk != Risk::Ask }).collect();
     let sum = |sel: &[bool]| -> u64 { items.iter().zip(sel).filter(|(_, s)| **s).map(|(i, _)| i.bytes).sum() };
-    println!("{}", tf!("\nМожно освободить: {} безопасно, {} всего ({} мест)", "\nYou can free: {} safely, {} in total ({} places)", ar: "\nيمكنك تحرير: {} بأمان، و{} إجمالًا ({} مواضع)", ja: "\n解放できる容量: 安全なもの {}、合計 {} ({} 件)", pt: "\nVocê pode liberar: {} com segurança, {} no total ({} locais)", zh: "\n可以安全释放：{}，总计 {}（{} 处）", es: "\nPuedes liberar: {} de forma segura, {} en total ({} lugares)", de: "\nSie können {} sicher freigeben, insgesamt {} ({} Orte)", fr: "\nEspace récupérable : {} sans risque, {} au total ({} emplacements)", tr: "\nGüvenle açılabilecek alan: {}. Toplam: {} ({} konum)", tw: "\n可安全釋放：{}，總計 {}（{} 處）", uk: "\nМожна звільнити: {} безпечно, {} усього ({} місць)", pl: "\nMożesz zwolnić: {} bezpiecznie, {} łącznie (miejsc: {})", human(sum(&sel)), human(items.iter().map(|i| i.bytes).sum()), items.len()));
+    println!("{}", tf!("\nОценка размера: выбрано {}, всего {} (мест: {})", "\nEstimated size: {} selected, {} total ({} places)", ar: "\nالحجم التقديري: {} محدد، {} إجمالًا ({} مواضع)", ja: "\n推定サイズ: 選択 {}、合計 {} ({} 件)", pt: "\nTamanho estimado: {} selecionados, {} no total ({} locais)", zh: "\n估算大小：已选 {}，总计 {}（{} 处）", es: "\nTamaño estimado: {} seleccionados, {} en total ({} lugares)", de: "\nGeschätzte Größe: {} ausgewählt, {} insgesamt ({} Orte)", fr: "\nTaille estimée : {} sélectionnés, {} au total ({} emplacements)", tr: "\nTahmini boyut: {} seçili, toplam {} ({} konum)", tw: "\n估計大小：已選 {}，總計 {}（{} 處）", uk: "\nОцінка розміру: вибрано {}, усього {} (місць: {})", pl: "\nSzacowany rozmiar: wybrano {}, łącznie {} (miejsc: {})", human(sum(&sel)), human(items.iter().map(|i| i.bytes).sum()), items.len()));
     let line = |p: &str| { print!("{p}"); let _ = std::io::stdout().flush(); let mut l = String::new(); if std::io::stdin().read_line(&mut l).unwrap_or(0) == 0 { l.push('n'); } l };
     if !apply && !ask { println!("{}", t!("(только просмотр; --apply удалит безопасное, --apply --all всё, --apply --safe только зелёное)", "(preview only; --apply deletes the safe items, --apply --all everything, --apply --safe only the green ones)", ar: "(معاينة فقط؛ --apply يحذف العناصر الآمنة، و--apply --all كل شيء، و--apply --safe الخضراء فقط)", ja: "(プレビューのみ。--apply で安全な項目を削除、--apply --all ですべて、--apply --safe で緑の項目のみ)", pt: "(apenas visualização; --apply exclui os itens seguros, --apply --all tudo, --apply --safe só os verdes)", zh: "（仅预览；--apply 删除安全项，--apply --all 删除全部，--apply --safe 只删除绿色项）", es: "(solo vista previa; --apply elimina lo seguro, --apply --all todo, --apply --safe solo lo verde)", de: "(nur Vorschau; --apply löscht die sicheren Elemente, --apply --all alles, --apply --safe nur die grünen)", fr: "(aperçu uniquement ; --apply supprime les éléments sans risque, --apply --all supprime tout, --apply --safe supprime uniquement les éléments verts)", tr: "(yalnızca önizleme; --apply güvenli öğeleri, --apply --all hepsini, --apply --safe yalnızca yeşilleri siler)", tw: "（僅供預覽；--apply 刪除安全項目，--apply --all 刪除全部，--apply --safe 僅刪除綠色項目）", uk: "(лише перегляд; --apply видалить безпечні, --apply --all — усе, --apply --safe — лише зелені)", pl: "(tylko podgląd; --apply usuwa elementy bezpieczne, --apply --all wszystko, --apply --safe tylko zielone)")); return; }
     if !apply {
@@ -226,40 +227,45 @@ pub fn clean(recs: &HashMap<u32, Rec>, tot: &HashMap<u32, u64>, drive: char, app
     }
     if !sel.contains(&true) { if ask { line(t!("Ничего не удалено. Нажмите Enter, чтобы закрыть.", "Nothing was deleted. Press Enter to close.", ja: "何も削除されませんでした。Enter キーを押すと閉じます。", pt: "Nada foi excluído. Pressione Enter para fechar.", zh: "未删除任何内容。按 Enter 关闭。", es: "No se eliminó nada. Pulsa Enter para cerrar.", de: "Es wurde nichts gelöscht. Drücken Sie Enter zum Schließen.", fr: "Aucun élément n’a été supprimé. Appuyez sur Entrée pour fermer.", tr: "Hiçbir şey silinmedi. Kapatmak için Enter'a basın.", tw: "未刪除任何項目。按 Enter 鍵關閉。", uk: "Нічого не видалено. Натисніть Enter, щоб закрити.", ar: "لم يُحذف شيء. اضغط Enter للإغلاق.", pl: "Nic nie usunięto. Naciśnij Enter, aby zamknąć.")); } return; }
 
+    let volume_before = free_space(drive);
     purge(drive, false);
     let log = env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("rs-du")).unwrap_or_default();
     let _ = fs::create_dir_all(&log);
     if !linked(&log) && let Ok(mut f) = fs::File::create(log.join("clean-log.txt")) {
         for (i, _) in items.iter().zip(&sel).filter(|(_, s)| **s) { for p in &i.paths { let _ = writeln!(f, "{}\t{}", i.bytes, p.display()); } }
     }
-    let (stamp, mut seq, mut freed, mut held) = (now(), 0, 0u64, 0u64);
+    let (stamp, mut seq, mut removed, mut held) = (now(), 0, 0u64, 0u64);
     for (i, _) in items.iter().zip(&sel).filter(|(_, s)| **s) {
         if matches!(i.how, How::Components | How::Hibernation) {
-            let before = free_space(drive);
             let ok = if i.how == How::Components {
                 system_tool("dism.exe", &["/Online", "/Cleanup-Image", "/StartComponentCleanup"])
             } else {
                 // a size somebody set by hand keeps the file full until it is reset
                 system_tool("powercfg.exe", &["/h", "/type", "reduced"]) || (system_tool("powercfg.exe", &["/h", "/size", "0"]) && system_tool("powercfg.exe", &["/h", "/type", "reduced"]))
             };
-            if ok { freed += free_space(drive).saturating_sub(before); } else { println!("{}", tf!("не удалось убрать: {}", "could not remove: {}", ar: "تعذّرت إزالة: {}", ja: "削除できませんでした: {}", pt: "não foi possível remover: {}", zh: "无法移除：{}", es: "no se pudo eliminar: {}", de: "konnte nicht entfernt werden: {}", fr: "impossible de supprimer : {}", tr: "kaldırılamadı: {}", tw: "無法移除：{}", uk: "не вдалося прибрати: {}", pl: "nie udało się usunąć: {}", i.label)); }
+            if !ok { println!("{}", tf!("не удалось убрать: {}", "could not remove: {}", ar: "تعذّرت إزالة: {}", ja: "削除できませんでした: {}", pt: "não foi possível remover: {}", zh: "无法移除：{}", es: "no se pudo eliminar: {}", de: "konnte nicht entfernt werden: {}", fr: "impossible de supprimer : {}", tr: "kaldırılamadı: {}", tw: "無法移除：{}", uk: "не вдалося прибрати: {}", pl: "nie udało się usunąć: {}", i.label)); }
             continue;
         }
-        for p in &i.paths {
-            if linked(p) { continue; } // again: the answer above may have taken minutes
-            match i.how {
-                How::Components | How::Hibernation => {}
-                How::Wipe => wipe(p, i.min_age),
-                How::Remove => remove(p),
-                How::Quarantine => { seq += 1; if !quarantine(p, stamp, seq) { println!("{}", tf!("не удалось убрать: {}", "could not remove: {}", ar: "تعذّرت إزالة: {}", ja: "削除できませんでした: {}", pt: "não foi possível remover: {}", zh: "无法移除：{}", es: "no se pudo eliminar: {}", de: "konnte nicht entfernt werden: {}", fr: "impossible de supprimer : {}", tr: "kaldırılamadı: {}", tw: "無法移除：{}", uk: "не вдалося прибрати: {}", pl: "nie udało się usunąć: {}", p.display())); } }
+        let counts = accounting::apply_paths(i, linked, |p| measure(i.how, p), |p| match i.how {
+            How::Components | How::Hibernation => false, // handled by system_tool above
+            How::Wipe => { wipe(p, i.min_age); false }
+            How::Remove => { remove(p); false }
+            How::Quarantine => {
+                seq += 1;
+                let moved = quarantine(p, stamp, seq);
+                if !moved { println!("{}", tf!("не удалось убрать: {}", "could not remove: {}", ar: "تعذّرت إزالة: {}", ja: "削除できませんでした: {}", pt: "não foi possível remover: {}", zh: "无法移除：{}", es: "no se pudo eliminar: {}", de: "konnte nicht entfernt werden: {}", fr: "impossible de supprimer : {}", tr: "kaldırılamadı: {}", tw: "無法移除：{}", uk: "не вдалося прибрати: {}", pl: "nie udało się usunąć: {}", p.display())); }
+                moved
             }
-        }
-        let left: u64 = i.paths.iter().map(|p| measure(i.how, p)).sum();
-        let gone = i.bytes.saturating_sub(left);
-        if i.how == How::Quarantine { held += gone } else { freed += gone }
+        });
+        removed = removed.saturating_add(counts.removed);
+        held = held.saturating_add(counts.held);
+        let left = counts.left;
         if left > 0 && i.how != How::Quarantine { println!("{}", tf!("частично осталось {} (занято программой или нет прав): {}", "partially left {} (in use by a program or no rights): {}", ar: "بقي جزئيًا {} (قيد الاستخدام من برنامج أو بلا صلاحيات): {}", ja: "{} が残りました (プログラムが使用中、または権限がありません): {}", pt: "{} restaram parcialmente (em uso por um programa ou sem permissão): {}", zh: "部分残留 {}（被程序占用或没有权限）：{}", es: "quedó en parte {} (en uso por un programa o sin permisos): {}", de: "teilweise übrig geblieben: {} (von einem Programm verwendet oder keine Rechte): {}", fr: "{} partiellement conservé (utilisé par un programme ou droits insuffisants) : {}", tr: "{} kısmen kaldı (program kullanıyor veya izin yok): {}", tw: "部分殘留 {}（正被程式使用中或權限不足）：{}", uk: "частково залишилося {} (зайнято програмою або немає прав): {}", pl: "częściowo pozostawiono {} (używane przez program lub brak uprawnień): {}", human(left), i.label)); }
     }
-    println!("{}", tf!("\nОсвобождено: {}. В карантине: {} (место вернётся через {QUAR_DAYS} дней или после rs-du --purge).", "\nFreed: {}. In quarantine: {} (the space returns in {QUAR_DAYS} days or after rs-du --purge).", ja: "\n解放: {}。隔離中: {} ({QUAR_DAYS} 日後、または rs-du --purge の後に容量が戻ります)。", pt: "\nLiberado: {}. Em quarentena: {} (o espaço volta em {QUAR_DAYS} dias ou após rs-du --purge).", zh: "已释放：{}。隔离区中：{}（这部分空间将在 {QUAR_DAYS} 天后或执行 rs-du --purge 后收回）。", es: "\nLiberado: {}. En cuarentena: {} (el espacio vuelve en {QUAR_DAYS} días o tras rs-du --purge).", de: "\nFreigegeben: {}. In Quarantäne: {} (der Platz wird in {QUAR_DAYS} Tagen oder nach rs-du --purge frei).", fr: "\nEspace libéré : {}. En quarantaine : {} (l’espace sera récupéré dans {QUAR_DAYS} jours ou après rs-du --purge).", tr: "\nAçılan alan: {}. Karantinada: {} (alan {QUAR_DAYS} gün sonra veya rs-du --purge ile geri alınır).", tw: "\n已釋放：{}。隔離區中：{}（空間將於 {QUAR_DAYS} 天後或執行 rs-du --purge 後釋出）。", uk: "\nЗвільнено: {}. У карантині: {} (місце повернеться через {QUAR_DAYS} днів або після rs-du --purge).", ar: "\nحُرّرت: {}. في الحجر: {} (تعود المساحة بعد {QUAR_DAYS} يومًا أو بعد rs-du --purge).", pl: "\nZwolniono: {}. W kwarantannie: {} (miejsce wróci za {QUAR_DAYS} dni lub po rs-du --purge).", human(freed), human(held)));
+    println!("{}", tf!("\nУдалено (логический размер): {}. В карантине: {} (место вернётся через {QUAR_DAYS} дней или после rs-du --purge).", "\nRemoved (logical size): {}. In quarantine: {} (the space returns in {QUAR_DAYS} days or after rs-du --purge).", ja: "\n削除済み（論理サイズ）: {}。隔離中: {} ({QUAR_DAYS} 日後、または rs-du --purge の後に容量が戻ります)。", pt: "\nRemovido (tamanho lógico): {}. Em quarentena: {} (o espaço volta em {QUAR_DAYS} dias ou após rs-du --purge).", zh: "已移除（逻辑大小）：{}。隔离区中：{}（这部分空间将在 {QUAR_DAYS} 天后或执行 rs-du --purge 后收回）。", es: "\nEliminado (tamaño lógico): {}. En cuarentena: {} (el espacio vuelve en {QUAR_DAYS} días o tras rs-du --purge).", de: "\nEntfernt (logische Größe): {}. In Quarantäne: {} (der Platz wird in {QUAR_DAYS} Tagen oder nach rs-du --purge frei).", fr: "\nSupprimé (taille logique) : {}. En quarantaine : {} (l’espace sera récupéré dans {QUAR_DAYS} jours ou après rs-du --purge).", tr: "\nSilinen (mantıksal boyut): {}. Karantinada: {} (alan {QUAR_DAYS} gün sonra veya rs-du --purge ile geri alınır).", tw: "\n已移除（邏輯大小）：{}。隔離區中：{}（空間將於 {QUAR_DAYS} 天後或執行 rs-du --purge 後釋出）。", uk: "\nВидалено (логічний розмір): {}. У карантині: {} (місце повернеться через {QUAR_DAYS} днів або після rs-du --purge).", ar: "\nالمحذوف (الحجم المنطقي): {}. في الحجر: {} (تعود المساحة بعد {QUAR_DAYS} يومًا أو بعد rs-du --purge).", pl: "\nUsunięto (rozmiar logiczny): {}. W kwarantannie: {} (miejsce wróci za {QUAR_DAYS} dni lub po rs-du --purge).", human(removed), human(held)));
+    if let Some(change) = accounting::volume_change(volume_before, free_space(drive)) {
+        println!("{} {drive}: {change}", t!("Изменение свободного места на диске", "Change in free space on drive", ar: "التغير في المساحة الحرة على القرص", ja: "ドライブの空き容量の変化", pt: "Variação do espaço livre na unidade", zh: "驱动器可用空间变化", es: "Cambio del espacio libre en la unidad", de: "Änderung des freien Speicherplatzes auf Laufwerk", fr: "Variation de l’espace libre sur le lecteur", tr: "Sürücüdeki boş alan değişimi", tw: "磁碟機可用空間變化", uk: "Зміна вільного місця на диску", pl: "Zmiana wolnego miejsca na dysku"));
+    }
     println!("{}", tf!("Список: {}", "List: {}", ja: "一覧: {}", pt: "Lista: {}", zh: "列表：{}", es: "Lista: {}", de: "Liste: {}", fr: "Liste : {}", tr: "Liste: {}", tw: "清單：{}", uk: "Список: {}", ar: "القائمة: {}", pl: "Lista: {}", log.join("clean-log.txt").display()));
     if ask { line(t!("Нажмите Enter, чтобы закрыть.", "Press Enter to close.", ja: "Enter キーを押すと閉じます。", pt: "Pressione Enter para fechar.", zh: "按 Enter 关闭。", es: "Pulsa Enter para cerrar.", de: "Drücken Sie Enter zum Schließen.", fr: "Appuyez sur Entrée pour fermer.", tr: "Kapatmak için Enter'a basın.", tw: "按 Enter 鍵關閉。", uk: "Натисніть Enter, щоб закрити.", ar: "اضغط Enter للإغلاق.", pl: "Naciśnij Enter, aby zamknąć.")); }
 }
