@@ -38,6 +38,7 @@ pub mod ipv4_backup;
 pub mod journal;
 pub mod launch;
 pub mod live_wallpaper;
+pub mod location;
 pub mod mem;
 pub mod mft;
 pub(crate) mod mft_extents;
