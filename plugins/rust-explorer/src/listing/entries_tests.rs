@@ -72,9 +72,10 @@ fn before(d: &Path, full: bool) -> Vec<Seen> {
 }
 
 fn after(d: &Path, full: bool) -> Vec<Seen> {
-    let listing = read(&exact::exact(d)).unwrap();
+    let d = exact::exact(d);
+    let listing = read(&d).unwrap();
     assert_eq!(listing.broke, None);
-    listing.entries.iter().map(|e| seen(e.attributes, &row(&exact::exact(d), e, full))).collect()
+    listing.entries.into_iter().map(|e| seen(e.attributes, &row(&d, e, full))).collect()
 }
 
 #[test]
@@ -147,7 +148,7 @@ fn a_reply_that_does_not_hold_its_records_is_refused() {
     };
     let names = |reply: &[u8]| {
         let mut out = Vec::new();
-        parse(reply, &mut out).map(|()| out.into_iter().map(|e| e.name).collect::<Vec<_>>())
+        parse(reply, &mut Vec::new(), &mut out).map(|()| out.into_iter().map(|e| e.name).collect::<Vec<_>>())
     };
     let dot = record(".", 0).len() as u32;
     let mut two = record(".", dot);

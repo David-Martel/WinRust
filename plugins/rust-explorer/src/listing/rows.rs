@@ -190,7 +190,7 @@ fn read_sorted(dir: &PathBuf, (col, asc): (usize, bool), complete: bool) -> Resu
             Err(_) => continue,
         };
         if complete && let Some(code) = listing.broke { return Err(code); }
-        for e in &listing.entries {
+        for e in listing.entries {
             // a link's own marks count, not its target's: "Documents and Settings" is hidden, Users is not
             let shown = !desk() && SHOW_HIDDEN.load(Relaxed);
             if concealed(e.attributes, shown, SHOW_SYSTEM.load(Relaxed)) { continue; }

@@ -53,7 +53,7 @@ fn by_handle(dir: &Path) -> Option<Listing> {
     let mut buf = vec![0u64; 8 << 10]; // 64 KB, aligned as the records are
     let len = size_of_val(buf.as_slice());
     let mut listing = Listing { entries: Vec::new(), broke: None };
-    let mut begun = false;
+    let (mut name, mut begun) = (Vec::new(), false);
     loop {
         // SAFETY: the handle is open for listing and `buf` is writable for `len` bytes.
         let ok = unsafe { GetFileInformationByHandleEx(folder.as_raw_handle(), FileFullDirectoryInfo, buf.as_mut_ptr().cast(), len as u32) };
@@ -70,15 +70,15 @@ fn by_handle(dir: &Path) -> Option<Listing> {
         begun = true;
         // SAFETY: the same allocation, viewed as bytes.
         let reply = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), len) };
-        parse(reply, &mut listing.entries)?;
+        parse(reply, &mut name, &mut listing.entries)?;
     }
     Some(listing)
 }
 
 fn field<const N: usize>(record: &[u8], at: usize) -> Option<[u8; N]> { record.get(at..at + N)?.try_into().ok() }
 
-/// Adds the records of one reply to `out`. None: a record does not fit the reply.
-fn parse(reply: &[u8], out: &mut Vec<Entry>) -> Option<()> {
+/// Adds the records of one reply to `out`; `name` is room for one name at a time. None: a record does not fit the reply.
+fn parse(reply: &[u8], name: &mut Vec<u16>, out: &mut Vec<Entry>) -> Option<()> {
     const NAME: usize = offset_of!(FILE_FULL_DIR_INFO, FileName);
     let mut at = 0usize;
     loop {
@@ -87,13 +87,14 @@ fn parse(reply: &[u8], out: &mut Vec<Entry>) -> Option<()> {
         let long = |o| field(record, o).map(u64::from_le_bytes);
         let next = number(offset_of!(FILE_FULL_DIR_INFO, NextEntryOffset))? as usize;
         let length = number(offset_of!(FILE_FULL_DIR_INFO, FileNameLength))? as usize;
-        let name: Vec<u16> = record.get(NAME..NAME.checked_add(length)?)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        name.clear();
+        name.extend(record.get(NAME..NAME.checked_add(length)?)?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])));
         if !matches!(name[..], [0x2e] | [0x2e, 0x2e]) {
             let attributes = number(offset_of!(FILE_FULL_DIR_INFO, FileAttributes))?;
             // of a reparse point the field for the size of the extended attributes holds the tag; bit 29 = it stands for another file
             let link = attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && number(offset_of!(FILE_FULL_DIR_INFO, EaSize))? & 0x2000_0000 != 0;
             out.push(Entry {
-                name: OsString::from_wide(&name),
+                name: OsString::from_wide(name),
                 attributes,
                 size: long(offset_of!(FILE_FULL_DIR_INFO, EndOfFile))?,
                 time: long(offset_of!(FILE_FULL_DIR_INFO, LastWriteTime))?,
@@ -118,10 +119,13 @@ fn by_std(dir: &Path) -> Result<Listing, Option<i32>> {
 
 /// The row of an entry of `dir`; `full` names it by its whole path, as the public desktop's rows are. A link or another
 /// reparse point shows what it leads to, or its own facts if it leads nowhere.
-pub(super) fn row(dir: &Path, e: &Entry, full: bool) -> Row {
+pub(super) fn row(dir: &Path, e: Entry, full: bool) -> Row {
     let reparse = e.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
     let path = (full || reparse).then(|| dir.join(&e.name)); // most entries need none
-    let name = exact::show_name(match &path { Some(p) if full => p.as_os_str(), _ => &e.name });
+    let name = match &path {
+        Some(path) if full => exact::show_name(path.as_os_str()),
+        _ => e.name.into_string().unwrap_or_else(|odd| exact::show_name(&odd)), // the name itself, not a copy of it
+    };
     let folder = e.attributes & FILE_ATTRIBUTE_DIRECTORY != 0;
     let Some(path) = path.filter(|_| reparse) else {
         return row_fields(name, folder, e.size, e.time, availability::state(e.attributes));
