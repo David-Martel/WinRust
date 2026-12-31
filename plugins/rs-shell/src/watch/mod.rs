@@ -7,6 +7,7 @@
 
 pub(crate) mod overlay;
 pub(crate) mod plan;
+pub(crate) mod stray;
 pub(crate) use overlay::{OverlayWake, OverlayWatch};
 
 use crate::shell::{log, wide};

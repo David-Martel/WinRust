@@ -2,7 +2,7 @@
 use std::{env, fs, io::{self, Write}, os::windows::ffi::OsStrExt, path::{Path, PathBuf}, ptr, sync::OnceLock};
 use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Videos};
 use windows_sys::Win32::{Foundation::*, Globalization::{CSTR_EQUAL, CompareStringOrdinal}, System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject}, UI::WindowsAndMessaging::RegisterWindowMessageW};
-use winrust_common::t;
+use winrust_common::{location::{self, Volume}, t};
 
 const HEADER: &str = "# WinRust Quick access v1";
 
@@ -17,10 +17,14 @@ pub fn known_folders() -> Vec<KnownFolder> {
         (&FOLDERID_Music, t!("Музыка", "Music", ar: "الموسيقى", ja: "ミュージック", pt: "Música", zh: "音乐", es: "Música", de: "Musik", fr: "Musique", tr: "Müzik", tw: "音樂", ko: "음악", uk: "Музика", pl: "Muzyka"), "\u{E8D6}"),
         (&FOLDERID_Videos, t!("Видео", "Videos", ar: "مقاطع الفيديو", ja: "ビデオ", pt: "Vídeos", zh: "视频", es: "Vídeos", fr: "Vidéos", tr: "Videolar", tw: "影片", ko: "동영상", uk: "Відео", de: "Videos", pl: "Wideo"), "\u{E714}"),
     ].into_iter().filter_map(|(id, label, glyph)| {
-        let path = crate::sh::known_dir(id).and_then(|p| normalize(&p))?;
-        path.is_dir().then_some(KnownFolder { path, label, glyph })
+        let path = crate::sh::known_dir_unasked(id).and_then(|p| normalize(&p))?; // `there` looks, where looking is cheap
+        there(location::of(&path), || path.is_dir()).then_some(KnownFolder { path, label, glyph })
     }).collect()
 }
+
+/// Whether a folder of the pane counts as there. A share or a cloud is not asked: on the window's thread that can take
+/// seconds, and a folder that is away for now stays in the pane.
+pub(crate) fn there(volume: Volume, ask: impl FnOnce() -> bool) -> bool { volume.slow() || ask() }
 
 pub fn heading() -> &'static str {
     t!("Быстрый доступ", "Quick access", ar: "الوصول السريع", ja: "クイック アクセス", pt: "Acesso rápido", zh: "快速访问", cs: "Rychlý přístup", es: "Acceso rápido", de: "Schnellzugriff", fr: "Accès rapide", tr: "Hızlı erişim", tw: "快速存取", ko: "빠른 액세스", uk: "Швидкий доступ", pl: "Szybki dostęp")
@@ -255,6 +259,14 @@ mod tests {
         assert_eq!(paths, [PathBuf::from(r"\\server\share\文件夹"), r"D:\My Pictures".into()]);
         assert!(decode(&format!("{HEADER}\n"), &folders()).unwrap().is_empty());
         assert!(decode("# WinRust Quick access v2\n", &folders()).is_err());
+    }
+
+    #[test]
+    fn a_folder_on_a_share_or_cloud_is_not_asked_whether_it_is_there() {
+        for volume in [Volume::Program, Volume::Network] {
+            assert!(there(volume, || panic!("{volume:?} was asked")));
+        }
+        assert!(there(Volume::Local, || true) && !there(Volume::Local, || false) && !there(Volume::None, || false));
     }
 
     #[test]

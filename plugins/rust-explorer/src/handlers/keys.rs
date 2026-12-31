@@ -148,6 +148,7 @@ pub(crate) unsafe fn handle_list_key(h: HWND, vk: u32, mods: u32) -> bool {
                 if showing_drives() || is_home(&dir) || sh::is_portable(&dir) { ui::nav_refresh(); }
                 if !desk() { rowicons::refresh_types(); thumbicons::clear_cache(); listing::pictures::clear_caches(); }
                 forget_sizes();
+                listing::folder_asked(); // a cloud or share that failed for a while is followed closely again
                 reload_kept(h);
             }
             _ => return false,

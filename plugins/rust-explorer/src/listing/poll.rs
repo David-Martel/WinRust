@@ -1,37 +1,15 @@
 //! Polling policy for the active folder.
 
 use std::path::{Component, Path, PathBuf, Prefix};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
+use winrust_common::location::Volume;
 
-const NETWORK_INTERVAL: Duration = Duration::from_secs(6);
-
-pub(super) fn network_due(last: Option<Instant>, now: Instant) -> bool {
-    last.is_none_or(|last| now.duration_since(last) >= NETWORK_INTERVAL)
-}
-
-// An unlisted drive uses the network worker too, so a disconnected mapping cannot occupy the local worker.
-pub(super) fn network_path(dir: &Path, local_drive: impl FnOnce(u8) -> bool) -> Option<bool> {
-    match dir.components().next() {
-        Some(Component::Prefix(p)) => match p.kind() {
-            Prefix::UNC(_, _) | Prefix::VerbatimUNC(_, _) => Some(true),
-            Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => Some(!local_drive(letter)),
-            _ => None,
-        },
-        _ => Some(false),
-    }
-}
-
-pub(super) struct ScanGuard<'a>(&'a AtomicBool);
-
-impl<'a> ScanGuard<'a> {
-    pub(super) fn claim(busy: &'a AtomicBool) -> Option<Self> {
-        if busy.swap(true, Relaxed) { None } else { Some(Self(busy)) }
-    }
-}
-
-impl Drop for ScanGuard<'_> {
-    fn drop(&mut self) { self.0.store(false, Relaxed); }
+/// How the folder on screen is followed: `Some(true)` = slow (listed whole, seldom), `Some(false)` = a disk of this PC,
+/// None = not at all. `of` is `location::of`: a cloud that Windows calls a disk is slow too, it may not change folder times.
+pub(super) fn slow_dir(dir: &Path, of: impl FnOnce(&Path) -> Volume) -> Option<bool> {
+    if let Some(Component::Prefix(p)) = dir.components().next()
+        && matches!(p.kind(), Prefix::DeviceNS(_) | Prefix::Verbatim(_)) { return None; }
+    Some(!matches!(of(dir), Volume::Local))
 }
 
 pub(crate) struct View { pub(super) era: u32, pub(super) dir: PathBuf, pub(super) sort: (usize, bool) }
@@ -45,10 +23,10 @@ impl View {
 /// The folder's time and what `read` finds; None = nothing to see: a local folder with the time `seen`, unless `look` asks for
 /// files changed in place.
 pub(super) fn snapshot<T>(
-    network: bool, look: bool, seen: Option<SystemTime>, modified: impl FnOnce() -> Option<SystemTime>, read: impl FnOnce() -> Option<T>,
+    slow: bool, look: bool, seen: Option<SystemTime>, modified: impl FnOnce() -> Option<SystemTime>, read: impl FnOnce() -> Option<T>,
 ) -> Option<(Option<SystemTime>, T)> {
-    // Network folder times can stay unchanged. Always read the rows when a network poll is due.
-    if network { return Some((None, read()?)); }
+    // The folder times of shares and clouds can stay unchanged. Always read the rows when such a poll is due.
+    if slow { return Some((None, read()?)); }
     let now = modified();
     if now == seen && !look { return None; }
     Some((now, read()?))
@@ -57,7 +35,7 @@ pub(super) fn snapshot<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{ffi::OsString, fs, os::windows::fs::OpenOptionsExt, sync::mpsc::channel, thread};
+    use std::{ffi::OsString, fs, os::windows::fs::OpenOptionsExt};
 
     struct Temp(PathBuf);
 
@@ -79,36 +57,22 @@ mod tests {
     }
 
     #[test]
-    fn unc_and_mapped_paths_use_the_network_worker() {
-        let network = |p| network_path(Path::new(p), |letter| letter == b'C');
-        assert_eq!(network(r"\\server\share"), Some(true));
-        assert_eq!(network(r"\\?\UNC\server\share\folder"), Some(true));
-        assert_eq!(network(r"z:\folder"), Some(true));
-        assert_eq!(network(r"\\?\Z:\folder"), Some(true));
-        assert_eq!(network(r"c:\folder"), Some(false));
-        assert_eq!(network(r"\\.\PhysicalDrive0"), None);
+    fn shares_and_clouds_are_followed_as_slow_and_disks_are_not() {
+        let slow = |p, volume| slow_dir(Path::new(p), |_| volume);
+        assert_eq!(slow(r"\\server\share", Volume::Network), Some(true));
+        assert_eq!(slow(r"z:\folder", Volume::Network), Some(true));
+        assert_eq!(slow(r"G:\My Drive", Volume::Program), Some(true));
+        assert_eq!(slow(r"E:\gone", Volume::None), Some(true));
+        assert_eq!(slow(r"c:\folder", Volume::Local), Some(false));
+        assert_eq!(slow(r"\\.\PhysicalDrive0", Volume::Local), None);
     }
 
+    /// Google Drive and rclone are fixed disks to Windows: a folder time that stays put hid every new file there.
     #[test]
-    fn network_scans_are_throttled() {
-        let now = Instant::now();
-        assert!(network_due(None, now));
-        assert!(!network_due(Some(now), now + Duration::from_millis(5_999)));
-        assert!(network_due(Some(now), now + Duration::from_secs(6)));
-    }
-
-    #[test]
-    fn a_stalled_network_worker_does_not_queue_or_take_the_local_slot() {
-        static NETWORK: AtomicBool = AtomicBool::new(false);
-        let local = AtomicBool::new(false);
-        let (release, wait) = channel::<()>();
-        let network = ScanGuard::claim(&NETWORK).unwrap();
-        let worker = thread::spawn(move || { let _guard = network; let _ = wait.recv(); });
-        for _ in 0..10 { assert!(ScanGuard::claim(&NETWORK).is_none()); }
-        assert!(ScanGuard::claim(&local).is_some());
-        release.send(()).unwrap();
-        worker.join().unwrap();
-        assert!(ScanGuard::claim(&NETWORK).is_some());
+    fn a_cloud_is_listed_although_its_folder_time_stays() {
+        let slow = slow_dir(Path::new(r"G:\My Drive"), |_| Volume::Program).unwrap();
+        let seen = Some(SystemTime::UNIX_EPOCH);
+        assert_eq!(snapshot(slow, false, seen, || seen, || Some(["new.txt"])), Some((None, ["new.txt"])));
     }
 
     #[test]
