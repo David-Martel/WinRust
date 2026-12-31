@@ -17,6 +17,9 @@ pub(super) fn nav(h: HWND, back: bool) {
     }
 }
 
+mod asked;
+use asked::{is_plain_file, names_file, open_after_asking};
+pub(crate) use asked::ask_then;
 mod scrolls;
 pub(super) use scrolls::{remember_scroll, restore as restore_scroll};
 
@@ -99,8 +102,12 @@ pub(super) fn open_path(h: HWND, p: PathBuf) {
             };
             let _ = wm::NET.post(hw as isize, (request, p, result));
         });
-    } else if p.is_absolute() && !remote(&p) && p.is_file() && zipx::split_zip(&p).is_none() {
-        unsafe { activate(h, p, false) }; // a file's path opens the file, as in Explorer
+    } else if p.is_absolute() && !no_folder(&p) && !is_bin(&p) && !sh::is_portable(&p) {
+        match names_file(winrust_common::location::of(&p), || is_plain_file(&p)) {
+            Some(true) => unsafe { activate(h, p, false) }, // a file's path opens the file, as in Explorer
+            Some(false) => go(h, p),
+            None => open_after_asking(h, p, request),
+        }
     // a full path is no command: `go` reads it on a worker, asking here would freeze the window on a mapped drive that is offline
     } else if p.is_absolute() || no_folder(&p) || is_bin(&p) || sh::is_portable(&p) || zipx::split_zip(&p).is_some() {
         go(h, p);

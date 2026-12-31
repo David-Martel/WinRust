@@ -11,8 +11,8 @@ use windows_sys::Win32::{
     Storage::FileSystem::GetLogicalDrives,
     UI::WindowsAndMessaging::{CreatePopupMenu, HMENU},
 };
-use winrust_common::t;
-use crate::{menu, pins, sh};
+use winrust_common::{location, t};
+use crate::{menu, pins, reach, sh};
 
 pub const MENU_GOTO_BASE: u32 = 0x9200;
 const MENU_GOTO_MAX: u32 = 0x93FF;
@@ -22,7 +22,7 @@ pub enum GotoAction {
     Open(GotoItem),
     CopyTo(PathBuf),
     MoveTo(PathBuf),
-    AddPath { path: PathBuf, group: Vec<String> },
+    AddPath { path: PathBuf, group: Vec<String>, folder: bool },
     OpenConfig,
 }
 
@@ -68,11 +68,14 @@ fn quick_access_entries() -> Vec<(String, &'static str, PathBuf)> {
 fn favorite_folders(custom: &[GotoItem], qa: &[(String, &'static str, PathBuf)]) -> Vec<(String, PathBuf)> {
     let mut out: Vec<(String, PathBuf)> = Vec::new();
     let mut push_unique = |label: String, path: PathBuf| {
-        let norm = normalize_path(&path);
-        if norm.is_dir() && !out.iter().any(|(_, e)| pins::same_path(e, &norm)) { out.push((label, norm)); }
+        let norm: PathBuf = normalize_path(&path).components().collect(); // without a closing slash
+        // a target on a share or slow drive is listed unasked, and stays: this runs on the window thread
+        if reach::listed(location::of(&norm), || norm.is_dir()) && !out.iter().any(|(_, e)| pins::same_path(e, &norm)) { out.push((label, norm)); }
     };
     for it in custom {
-        if it.kind == ItemKind::Folder {
+        // on a share or slow drive "a file" is read off the name: a dotted folder saved without a slash stays a destination
+        // (the copy asks whether it is a folder)
+        if it.kind == ItemKind::Folder || (it.kind == ItemKind::File && location::of(Path::new(&it.target)).slow()) {
             let lbl = if it.group.is_empty() { it.label.clone() } else { format!("{} / {}", it.group.join(" / "), it.label) };
             push_unique(lbl, PathBuf::from(&it.target));
         }
@@ -80,6 +83,9 @@ fn favorite_folders(custom: &[GotoItem], qa: &[(String, &'static str, PathBuf)])
     for (lbl, _, p) in qa { push_unique(lbl.clone(), p.clone()); }
     out
 }
+
+/// The menu text of a target: marked while its share or drive does not answer.
+fn shown<'a>(label: &'a str, target: &Path) -> std::borrow::Cow<'a, str> { reach::marked(label, reach::known(target)) }
 
 fn add_here_label(is_cur_dir: bool) -> &'static str {
     if is_cur_dir {
@@ -97,7 +103,7 @@ unsafe fn append_transfer_submenus(sub: HMENU, alloc: &mut MenuAlloc, selection:
     if !copy_targets.is_empty() {
         let csub = unsafe { CreatePopupMenu() };
         for (lbl, dir) in copy_targets {
-            if let Some(id) = alloc.alloc(GotoAction::CopyTo(dir.clone())) { unsafe { menu::item(csub, id, "\u{E8B7}", lbl, false) }; }
+            if let Some(id) = alloc.alloc(GotoAction::CopyTo(dir.clone())) { unsafe { menu::item(csub, id, "\u{E8B7}", &shown(lbl, dir), false) }; }
         }
         let lbl = t!("Копировать в", "Copy to", ar: "نسخ إلى", ja: "コピー先", pt: "Copiar para", zh: "复制到", cs: "Kopírovat do", es: "Copiar a", de: "Kopieren nach", fr: "Copier vers", tr: "Kopyala", tw: "複製到", ko: "복사 위치", uk: "Копіювати до", pl: "Kopiuj do");
         unsafe { menu::submenu(sub, "\u{E8C8}", lbl, csub) };
@@ -105,7 +111,7 @@ unsafe fn append_transfer_submenus(sub: HMENU, alloc: &mut MenuAlloc, selection:
     if !move_targets.is_empty() {
         let msub = unsafe { CreatePopupMenu() };
         for (lbl, dir) in move_targets {
-            if let Some(id) = alloc.alloc(GotoAction::MoveTo(dir.clone())) { unsafe { menu::item(msub, id, "\u{E8B7}", lbl, false) }; }
+            if let Some(id) = alloc.alloc(GotoAction::MoveTo(dir.clone())) { unsafe { menu::item(msub, id, "\u{E8B7}", &shown(lbl, dir), false) }; }
         }
         let lbl = t!("Переместить в", "Move to", ar: "نقل إلى", ja: "移動先", pt: "Mover para", zh: "移动到", cs: "Přesunout do", es: "Mover a", de: "Verschieben nach", fr: "Déplacer vers", tr: "Taşı", tw: "移動到", ko: "이동 위치", uk: "Перемістити до", pl: "Przenieś do");
         unsafe { menu::submenu(sub, "\u{E8DE}", lbl, msub) };
@@ -113,11 +119,11 @@ unsafe fn append_transfer_submenus(sub: HMENU, alloc: &mut MenuAlloc, selection:
     unsafe { menu::sep(sub) };
 }
 
-unsafe fn append_group_submenu(parent: HMENU, alloc: &mut MenuAlloc, node: &GroupNode, path: &[String], add_target: Option<&(PathBuf, bool)>) {
+unsafe fn append_group_submenu(parent: HMENU, alloc: &mut MenuAlloc, node: &GroupNode, path: &[String], add_target: Option<&(PathBuf, bool, bool)>) {
     let gsub = unsafe { CreatePopupMenu() };
     for it in &node.items {
         if let Some(id) = alloc.alloc(GotoAction::Open(it.clone())) {
-            unsafe { menu::item(gsub, id, glyph_for(it.kind), &it.label, false) };
+            unsafe { menu::item(gsub, id, glyph_for(it.kind), &shown(&it.label, Path::new(&it.target)), false) };
         }
     }
     for child in &node.children {
@@ -126,8 +132,8 @@ unsafe fn append_group_submenu(parent: HMENU, alloc: &mut MenuAlloc, node: &Grou
         unsafe { append_group_submenu(gsub, alloc, child, &child_path, add_target) };
     }
     let has_content = !node.items.is_empty() || !node.children.is_empty();
-    if let Some((target_path, is_cur_dir)) = add_target {
-        if let Some(id) = alloc.alloc(GotoAction::AddPath { path: target_path.clone(), group: path.to_vec() }) {
+    if let Some((target_path, is_cur_dir, folder)) = add_target {
+        if let Some(id) = alloc.alloc(GotoAction::AddPath { path: target_path.clone(), group: path.to_vec(), folder: *folder }) {
             if has_content { unsafe { menu::sep(gsub) }; }
             unsafe { menu::item(gsub, id, "\u{E710}", add_here_label(*is_cur_dir), false) };
         }
@@ -138,12 +144,12 @@ unsafe fn append_group_submenu(parent: HMENU, alloc: &mut MenuAlloc, node: &Grou
     unsafe { menu::submenu(parent, "\u{E838}", &node.name, gsub) };
 }
 
-unsafe fn append_bookmarks(sub: HMENU, alloc: &mut MenuAlloc, cfg: &GotoConfig, add_target: Option<&(PathBuf, bool)>) {
+unsafe fn append_bookmarks(sub: HMENU, alloc: &mut MenuAlloc, cfg: &GotoConfig, add_target: Option<&(PathBuf, bool, bool)>) {
     let tree = build_tree(cfg);
     if tree.items.is_empty() && tree.children.is_empty() { return; }
     for it in &tree.items {
         if let Some(id) = alloc.alloc(GotoAction::Open(it.clone())) {
-            unsafe { menu::item(sub, id, glyph_for(it.kind), &it.label, false) };
+            unsafe { menu::item(sub, id, glyph_for(it.kind), &shown(&it.label, Path::new(&it.target)), false) };
         }
     }
     for child in &tree.children {
@@ -158,7 +164,7 @@ unsafe fn append_quick_access(sub: HMENU, alloc: &mut MenuAlloc, qa: &[(String, 
     let menu_qa = unsafe { CreatePopupMenu() };
     for (lbl, glyph, p) in qa {
         let item = GotoItem { group: Vec::new(), label: lbl.clone(), target: p.to_string_lossy().into_owned(), args: String::new(), admin: false, kind: ItemKind::Folder };
-        if let Some(id) = alloc.alloc(GotoAction::Open(item)) { unsafe { menu::item(menu_qa, id, glyph, lbl, false) }; }
+        if let Some(id) = alloc.alloc(GotoAction::Open(item)) { unsafe { menu::item(menu_qa, id, glyph, &shown(lbl, p), false) }; }
     }
     let lbl = t!("Быстрый доступ", "Quick access", ar: "الوصول السريع", ja: "クイック アクセス", pt: "Acesso rápido", zh: "快速访问", cs: "Rychlý přístup", es: "Acceso rápido", de: "Schnellzugriff", fr: "Accès rapide", tr: "Hızlı erişim", tw: "快速存取", ko: "빠른 액세스", uk: "Швидкий доступ", pl: "Szybki dostęp");
     unsafe { menu::submenu(sub, "\u{E718}", lbl, menu_qa) };
@@ -171,16 +177,16 @@ unsafe fn append_drives(sub: HMENU, alloc: &mut MenuAlloc) {
     for d in drives {
         let lbl = d.to_string_lossy().into_owned();
         let item = GotoItem { group: Vec::new(), label: lbl.clone(), target: lbl.clone(), args: String::new(), admin: false, kind: ItemKind::Folder };
-        if let Some(id) = alloc.alloc(GotoAction::Open(item)) { unsafe { menu::item(dsub, id, "\u{EDA2}", &lbl, false) }; }
+        if let Some(id) = alloc.alloc(GotoAction::Open(item)) { unsafe { menu::item(dsub, id, "\u{EDA2}", &shown(&lbl, &d), false) }; }
     }
     let lbl = t!("Диски", "Drives", ar: "محركات الأقراص", ja: "ドライブ", pt: "Unidades", zh: "本地磁盘", cs: "Jednotky", es: "Unidades", de: "Laufwerke", fr: "Lecteurs", tr: "Sürücüler", tw: "本機磁碟", ko: "드라이브", uk: "Диски", pl: "Dyski");
     unsafe { menu::submenu(sub, "\u{EDA2}", lbl, dsub) };
 }
 
-unsafe fn append_footer(sub: HMENU, alloc: &mut MenuAlloc, add_target: Option<(PathBuf, bool)>) {
+unsafe fn append_footer(sub: HMENU, alloc: &mut MenuAlloc, add_target: Option<(PathBuf, bool, bool)>) {
     unsafe { menu::sep(sub) };
-    if let Some((target_path, is_cur_dir)) = add_target {
-        if let Some(id) = alloc.alloc(GotoAction::AddPath { path: target_path, group: Vec::new() }) {
+    if let Some((target_path, is_cur_dir, folder)) = add_target {
+        if let Some(id) = alloc.alloc(GotoAction::AddPath { path: target_path, group: Vec::new(), folder }) {
             let lbl = if is_cur_dir {
                 add_here_label(true)
             } else {
@@ -195,13 +201,15 @@ unsafe fn append_footer(sub: HMENU, alloc: &mut MenuAlloc, add_target: Option<(P
     }
 }
 
-pub unsafe fn append_submenu(parent_menu: HMENU, selection: &[PathBuf], cur_dir: Option<&Path>) -> Vec<GotoEntry> {
+/// `folder`: the one selected item is known to be a folder.
+pub unsafe fn append_submenu(parent_menu: HMENU, selection: &[PathBuf], cur_dir: Option<&Path>, folder: bool) -> Vec<GotoEntry> {
     let cfg = load_config();
     let qa = quick_access_entries();
     let favs = favorite_folders(&cfg.items, &qa);
-    let add_target: Option<(PathBuf, bool)> = match selection {
-        [single] if single.is_absolute() && !sh::is_portable(single) => Some((single.clone(), false)),
-        [] => cur_dir.filter(|d| d.is_dir() && d.is_absolute()).map(|d| (d.to_path_buf(), true)),
+    // the path, whether it is the folder on screen, whether it is a folder
+    let add_target: Option<(PathBuf, bool, bool)> = match selection {
+        [single] if single.is_absolute() && !sh::is_portable(single) => Some((single.clone(), false, folder)),
+        [] => cur_dir.filter(|d| d.is_absolute() && reach::listed(location::of(d), || d.is_dir())).map(|d| (d.to_path_buf(), true, true)),
         _ => None,
     };
 
@@ -220,3 +228,44 @@ pub unsafe fn append_submenu(parent_menu: HMENU, selection: &[PathBuf], cur_dir:
 }
 
 pub fn is_goto_id(id: u32) -> bool { (MENU_GOTO_BASE..=MENU_GOTO_MAX).contains(&id) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::config::{append_bookmark_to_text, parse_config, unmarked};
+
+    /// "Add folder" on `G:\Projects\v1.2` wrote no slash, and a slow drive's bookmark is judged by its name: it came back
+    /// as a file and was no longer a place to copy to.
+    #[test]
+    fn a_dotted_folder_on_a_share_is_still_a_folder_after_add_save_and_load() {
+        let folder = Path::new(r"\\winrust.invalid\share\v1.2"); // slow by its name; nothing here asks it
+        let offered = |text: &str| favorite_folders(&parse_config(text).items, &[]).into_iter().map(|f| f.1.into_os_string()).collect::<Vec<_>>();
+        let text = append_bookmark_to_text("", &[], folder, true).unwrap();
+        assert_eq!(parse_config(&text).items[0].kind, ItemKind::Folder, "{text}");
+        assert_eq!(parse_config(&text).items[0].label, "v1.2");
+        assert_eq!(offered(&text), [folder.as_os_str()]);
+        assert!(append_bookmark_to_text(&text, &[], folder, true).is_none(), "added twice");
+        // saved without the slash by an earlier build: still offered, and not added a second time
+        let old = "v1.2 = \\\\winrust.invalid\\share\\v1.2\r\n";
+        assert_eq!(offered(old), [folder.as_os_str()]);
+        assert!(append_bookmark_to_text(old, &[], folder, true).is_none());
+    }
+
+    /// `LICENSE` reads as a folder by its name: a file added from a slow drive came back as one.
+    #[test]
+    fn an_added_file_without_an_extension_stays_a_file() {
+        let file = Path::new(r"\\winrust.invalid\share\LICENSE");
+        let text = append_bookmark_to_text("", &[], file, false).unwrap();
+        let item = &parse_config(&text).items[0];
+        assert_eq!((item.kind, item.label.as_str()), (ItemKind::File, "LICENSE"), "{text}");
+        assert!(append_bookmark_to_text(&text, &[], file, false).is_none(), "added twice");
+        assert_eq!(Path::new(unmarked(&item.target)).as_os_str(), file.as_os_str());
+        // an older build asks the disk, and Windows drops the closing dot
+        let here = std::env::temp_dir().join(format!("winrust-goto-{}", std::process::id()));
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::write(here.join("LICENSE"), "").unwrap();
+        let text = append_bookmark_to_text("", &[], &here.join("LICENSE"), false).unwrap();
+        assert!(Path::new(&parse_config(&text).items[0].target).is_file(), "{text}");
+        let _ = std::fs::remove_dir_all(&here);
+    }
+}

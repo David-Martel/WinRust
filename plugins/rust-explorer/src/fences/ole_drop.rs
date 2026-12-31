@@ -255,6 +255,7 @@ mod tests {
 
     #[test]
     fn a_drop_reaches_its_own_fence_after_an_earlier_one_is_gone() {
+        let _fences = FENCES_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let window = || unsafe { CreateWindowExW(0, w("STATIC").as_ptr(), ptr::null(), WS_POPUP, 0, 0, 9, 9, ptr::null_mut(), ptr::null_mut(), ptr::null_mut(), ptr::null()) };
         let hwnds = [window(), window(), window()];
         *FENCES.lock().unwrap() = hwnds.iter().enumerate().map(|(i, &h)| {

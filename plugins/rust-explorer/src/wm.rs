@@ -61,6 +61,8 @@ pub(crate) const WM_SHELL_BADGES: u32 = WM_APP + 59; // shell associations or ov
 pub(crate) const WM_PORTABLE_DEVICES: u32 = WM_APP + 60; // background portable device scan -> UI: wp = Box<(u32, Vec<PortableDevice>, Vec<(PathBuf, PortablePidl)>)>
 pub(crate) const WM_DRIVE: u32 = WM_APP + 61; // a drive's worker -> UI: wp = Box<ui::DriveAnswer>
 
+pub(crate) const WM_THEN: u32 = WM_APP + 70; // a worker's answer -> UI: wp = Box<Box<dyn FnOnce(HWND)>>, run there
+
 /// Typed handle for a `WM_APP` message whose `WPARAM` carries an owned `Box<T>`.
 pub(crate) struct Msg<T> {
     pub(crate) id: u32,
@@ -115,6 +117,9 @@ pub(crate) const SEARCH: Msg<crate::finding::SearchStep> = Msg::new(WM_SEARCH);
 pub(crate) const GONE: Msg<std::collections::HashSet<PathBuf>> = Msg::new(WM_GONE);
 pub(crate) const LABEL_FULL: Msg<(Vec<u16>, usize)> = Msg::new(WM_LABEL_FULL);
 pub(crate) const NET: Msg<(u32, PathBuf, std::io::Result<()>)> = Msg::new(WM_NET);
+pub(crate) const THEN: Msg<Then> = Msg::new(WM_THEN);
+/// What is left to do on the window thread once a worker has its answer (`reach::check`).
+pub(crate) type Then = Box<dyn FnOnce(HWND) + Send>;
 pub(crate) const ROWS: Msg<crate::listing::Answer> = Msg::new(WM_ROWS);
 pub(crate) const DESTHUMB: Msg<crate::desk_thumbs::ThumbResult> = Msg::new(WM_DESTHUMB);
 pub(crate) const LINK_MADE: Msg<Result<PathBuf, String>> = Msg::new(WM_LINK_MADE);
@@ -312,6 +317,7 @@ mod tests {
             ("WM_KEYSTEP", WM_KEYSTEP),
             ("WM_LABEL_FULL", WM_LABEL_FULL),
             ("WM_NET", WM_NET),
+            ("WM_THEN", WM_THEN),
             ("WM_DESTHUMB", WM_DESTHUMB),
             ("WM_TAB_DRAG", WM_TAB_DRAG),
             ("WM_TAB_DRAG_LEAVE", WM_TAB_DRAG_LEAVE),

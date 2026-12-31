@@ -21,13 +21,12 @@ pub(crate) const SIZES: [(usize, u32); 4] = [(7, 75), (8, 85), (9, 100), (10, 12
 
 /// The filesystem paths of the selected fence items, in display order, and whether this is an items sheet whose
 /// membership can be released. A folder mirror returns real files under that folder; a pane/namespace row returns none.
-pub(crate) fn selected_item_paths(i: usize, selected: &[usize]) -> (Vec<PathBuf>, bool) {
-    FENCES.lock().ok().and_then(|f| {
-        let f = f.get(i)?;
-        let s = f.sheets.get(f.active)?;
-        let paths = selected.iter().filter_map(|&k| s.items.get(k).map(|name| item_path(s, name))).collect();
-        Some((paths, s.dir().is_none()))
-    }).unwrap_or((vec![], false))
+/// None: which file one of them is is not known, and no command may run on the others in its stead.
+pub(crate) fn selected_item_paths(i: usize, selected: &[usize]) -> Option<(Vec<PathBuf>, bool)> {
+    let Ok(f) = FENCES.lock() else { return Some((vec![], false)) };
+    let Some(s) = f.get(i).and_then(|f| f.sheets.get(f.active)) else { return Some((vec![], false)) };
+    let paths = selected.iter().filter_map(|&k| s.items.get(k)).map(|name| item_path(s, name)).collect::<Option<_>>()?;
+    Some((paths, s.dir().is_none()))
 }
 
 /// Right-click on one or more fence items opens the real Shell context menu for those exact filesystem paths, so the
@@ -42,7 +41,7 @@ pub(crate) unsafe fn item_menu(h: HWND, i: usize, k: usize, at: POINT) {
         let chosen = selection_indices(i);
         if chosen.is_empty() { vec![k] } else { chosen }
     };
-    let (paths, items_sheet) = selected_item_paths(i, &selected);
+    let Some((paths, items_sheet)) = selected_item_paths(i, &selected) else { return say_unknown(h) };
     if paths.is_empty() { return; }
     let owner = GetWindow(h, GW_OWNER);
     let shell_host = if owner.is_null() { h } else { owner };
@@ -118,6 +117,7 @@ pub(crate) unsafe fn bg_menu(h: HWND, i: usize, at: POINT) {
                     if let Some(s) = f.sheets.get_mut(f.active) {
                         if s.folder.take().is_some() {
                             s.watch = None;
+                            s.mirror = Default::default();
                             s.items.clear();
                             s.title = default_sheet_title(position); // freshly initialized blank storage sheet name
                             f.sel.borrow_mut().clear();
@@ -141,21 +141,22 @@ pub(crate) unsafe fn bg_menu(h: HWND, i: usize, at: POINT) {
     }
     if want_map {
         if let Some(folder) = winrust_picker::choose_folder(GetParent(h), None, None) {
-            let names = folder_names(&folder).unwrap_or_default();
             let title = folder_sheet_title(&folder);
-            trace(&format!("fence{i} map folder {folder:?}: {} entries, title={title:?}", names.len()));
+            trace(&format!("fence{i} map folder {folder:?}, title={title:?}"));
             if let Ok(mut f) = FENCES.lock() {
                 if let Some(f) = f.get_mut(i) {
                     if let Some(s) = f.sheets.get_mut(f.active) {
                         s.folder = Some(folder);
                         s.watch = None;
-                        s.items = names;
+                        s.mirror = Default::default();
+                        s.items.clear();
                         if let Some(title) = title { s.title = title; }
                         f.sel.borrow_mut().clear();
                         changed = true;
                     }
                 }
             }
+            refresh_folder_sheets(); // its names come from a worker
         }
     }
     if want_rename {

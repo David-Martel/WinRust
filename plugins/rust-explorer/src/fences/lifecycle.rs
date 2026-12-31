@@ -6,7 +6,7 @@ use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORN
 /// Called once the desktop window exists: shows the saved fences (and reads their file the first time).
 pub(crate) fn load_and_show(h: HWND) {
     load();
-    refresh_folder_sheets(); // a mirror sheet's items are a runtime cache of its saved folder; fill it before painting
+    refresh_folder_sheets(); // a mirror sheet's items are a runtime cache of its saved folder; workers fill it
     prune_missing_item_members();
     show_missing(h);
 }
