@@ -50,6 +50,16 @@ parts of Windows. Each program is its own exe; none of them links to another. Th
    (`launch`, `settings`, `style`) and by the settings under `%ProgramData%\WinRust` and `%APPDATA%\WinRust`.
 6. Language and style are global: the language file is read by every program and a "style changed" window message makes them repaint.
 
+## Crashed and frozen shell parts
+
+`rs-shell` starts the bar again when its process ends, and gives Explorer back after too many tries (our desktop is ended
+first, or Explorer stays a folder window host). A frozen program still has its window, so `plugins/rs-shell/src/hung.rs`
+also sends the bar and the desktop an empty message from threads of its own. After 30 s without any answer the process is
+ended and restarted as after a crash. `plugins/rs-shell/src/watch/hang.rs` holds the rules that make it wait instead:
+3 minutes after a start, sleep, an unlock or a display change, and while a debugger is attached. Each decision is a line in
+`%LOCALAPPDATA%\rs-shell\log.txt`. An elevated bar cannot be ended from there; `rs-shell` signals it and
+`plugins/topbar/src/pulse.rs` ends it if it finds itself frozen. After 5 s of silence the bar's keyboard hook lets keys through.
+
 ## Disk scan limitations
 
 `common::mft` has two read-only paths. NTFS reads the MFT through a raw volume handle and needs administrator rights; the directory walk

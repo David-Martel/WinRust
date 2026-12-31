@@ -5,6 +5,7 @@
 //! polling (1 s in shell mode, 3 s in overlay mode) while still waiting instantaneously on every accessible handle
 //! (such as `rust-explorer --desktop`, which always runs with the user token).
 
+pub(crate) mod hang;
 pub(crate) mod overlay;
 pub(crate) mod plan;
 pub(crate) mod stray;
