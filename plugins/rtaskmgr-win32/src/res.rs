@@ -1,13 +1,24 @@
 //! Иконки, описание и издатель исполняемых файлов. Всё читается в фоновом потоке и кэшируется.
 use std::{
     collections::HashMap,
+    ffi::c_void,
     ptr::{null, null_mut},
     sync::{mpsc, Arc, Mutex},
 };
 use winapi::um::{
-    shellapi::ExtractIconExW,
+    shellapi::{ExtractIconExW, SHFILEINFOW, SHGFI_ICON, SHGFI_PIDL, SHGFI_SMALLICON, SHGetFileInfoW},
     winver::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW},
 };
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn SHParseDisplayName(name: *const u16, bind: *mut c_void, pidl: *mut *mut c_void, ask: u32, got: *mut u32) -> i32;
+}
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn CoInitializeEx(reserved: *const c_void, model: u32) -> i32;
+    fn CoTaskMemFree(p: *mut c_void);
+}
 
 #[derive(Clone, Default)]
 pub struct Res {
@@ -40,6 +51,22 @@ unsafe fn version_string(buf: &[u8], lang: &str, key: &str) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
+/// The logo of the Store app `path` belongs to (0: none), as the shell draws it: the exe of such an app often has no icon.
+/// Needs COM on the calling thread.
+fn store_icon(path: &str) -> isize {
+    let Some(id) = winrust_common::apps::id_of_exe(path) else { return 0 };
+    unsafe {
+        let mut pidl = null_mut();
+        if SHParseDisplayName(wide(&format!(r"shell:AppsFolder\{id}")).as_ptr(), null_mut(), &mut pidl, 0, null_mut()) < 0 {
+            return 0;
+        }
+        let mut info: SHFILEINFOW = std::mem::zeroed();
+        SHGetFileInfoW(pidl as *const u16, 0, &mut info, size_of::<SHFILEINFOW>() as u32, SHGFI_PIDL | SHGFI_ICON | SHGFI_SMALLICON);
+        CoTaskMemFree(pidl);
+        info.hIcon as isize
+    }
+}
+
 fn load(path: &str) -> Res {
     let mut r = Res::default();
     let w = wide(path);
@@ -47,6 +74,9 @@ fn load(path: &str) -> Res {
         let mut small = null_mut();
         if ExtractIconExW(w.as_ptr(), 0, null_mut(), &mut small, 1) > 0 {
             r.icon = small as isize;
+        }
+        if r.icon == 0 {
+            r.icon = store_icon(path);
         }
         let mut h = 0u32;
         let size = GetFileVersionInfoSizeW(w.as_ptr(), &mut h);
@@ -76,7 +106,6 @@ fn load(path: &str) -> Res {
             }
         }
     }
-    let _ = null::<u8>();
     // «битые» строки (управляющие символы, U+FFFD) не показываем — берём имя файла
     let bad = |s: &str| s.chars().any(|c| c.is_control() || c == '\u{FFFD}');
     if bad(&r.desc) {
@@ -94,6 +123,7 @@ impl ResCache {
         let (tx, rx) = mpsc::channel::<String>();
         let m = map.clone();
         std::thread::spawn(move || {
+            unsafe { CoInitializeEx(null(), 2 /*COINIT_APARTMENTTHREADED*/) }; // for the logos of Store apps; the thread lives as long as the program
             for path in rx {
                 let r = load(&path);
                 if let Ok(mut g) = m.lock() {
@@ -172,6 +202,22 @@ mod tests {
         assert!(!r.desc.is_empty(), "описание файла должно читаться");
         assert!(r.company.to_lowercase().contains("microsoft"));
         assert_ne!(r.icon, 0, "иконка должна извлекаться");
+    }
+
+    // Needs a Store app whose exe has no icon, such as WhatsApp: put its path in WINRUST_STORE_EXE.
+    #[test]
+    #[ignore]
+    fn the_logo_of_an_installed_store_app_is_found() {
+        let path = std::env::var("WINRUST_STORE_EXE").expect("WINRUST_STORE_EXE");
+        unsafe { CoInitializeEx(null(), 2) };
+        assert_eq!(unsafe { ExtractIconExW(wide(&path).as_ptr(), -1, null_mut(), null_mut(), 0) }, 0, "the exe has an icon of its own");
+        assert_ne!(load(&path).icon, 0);
+    }
+
+    #[test]
+    fn a_program_outside_a_package_has_no_logo() {
+        assert_eq!(store_icon(r"C:\Windows\System32\cmd.exe"), 0);
+        assert_eq!(store_icon(r"C:\Program Files\WindowsApps\No.Such_1.0_x64__abc\app.exe"), 0);
     }
 
     #[test]
