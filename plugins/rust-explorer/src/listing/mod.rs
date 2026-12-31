@@ -11,6 +11,7 @@ mod group;
 mod icon_groups;
 mod load;
 mod locked;
+mod pace;
 pub(super) mod pictures;
 mod poll;
 mod reader;
@@ -31,6 +32,7 @@ pub(crate) use icon_groups::has_visible_group_outside;
 pub(super) use load::{load, relist};
 pub(super) use reader::{Answer, answered, go, go_tab, front, go_then, loading, on_worker, start, reload, reload_kept, reload_then, reopen};
 pub(super) use refresh::{in_use, refresh_if_changed};
+pub(super) use pace::{asked as folder_asked, forget as forget_pace};
 pub(super) use rows::{
     calc_dir_folder_sizes, changed_at, date_text, desk_rows_changed, folder_names_for,
     maybe_auto_calc_folder_sizes, resort_by_column, size_text, sort_column,

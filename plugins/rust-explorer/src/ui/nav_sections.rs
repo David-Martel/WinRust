@@ -39,7 +39,7 @@ fn head(sec: Section, title: &str) -> NavItem {
 
 fn drive_item(d: &Drive) -> NavItem {
     NavItem {
-        title: d.title.clone(), path: PathBuf::from(&d.root), glyph: if d.icon == SIID_DRIVENET { "\u{E8CE}" } else { "\u{EDA2}" },
+        title: d.title.clone(), path: PathBuf::from(&d.root), glyph: if d.icon == SIID_DRIVENET { "\u{E8CE}" } else { drive_scan::DRIVE_GLYPH },
         cap: d.cap, sec: None,
     }
 }
@@ -79,7 +79,7 @@ fn build_nav(h: HWND, devices: Vec<crate::sh::PortableDevice>) {
         v.push(NavItem { title: t!("Корзина", "Recycle Bin", ar: "سلة المحذوفات", ja: "ごみ箱", pt: "Lixeira", zh: "回收站", es: "Papelera de reciclaje", de: "Papierkorb", fr: "Corbeille", tr: "Geri Dönüşüm Kutusu", tw: "資源回收筒", ko: "휴지통", uk: "Кошик", pl: "Kosz").into(), path: PathBuf::from(crate::BIN), glyph: "\u{E74D}", cap: None, sec: None });
         v.push(NavItem { title: pc_label().into(), path: THIS_PC.into(), glyph: "\u{E7F4}", cap: None, sec: None });
     }
-    let drives = drive_inventory();
+    let drives = drive_scan::inventory(); // asks no drive: what they say comes later, from workers
     v.push(head(Section::Drives, drives_label()));
     if !section_folded(Section::Drives) {
         v.extend(drives.iter().filter(|d| d.icon != SIID_DRIVENET).map(drive_item));
@@ -107,6 +107,7 @@ fn build_nav(h: HWND, devices: Vec<crate::sh::PortableDevice>) {
     nav_icons::ask_again();
     PIN_COUNT.set(pin_count);
     NAV.with_borrow_mut(|n| *n = v);
+    drive_scan::ask_all(unsafe { GetParent(h) });
 }
 
 fn refresh_portable_devices(nav_hwnd: HWND) {

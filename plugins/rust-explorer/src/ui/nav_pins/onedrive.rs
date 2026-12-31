@@ -1,6 +1,7 @@
 //! OneDrive's registered local mount points, with the environment variables used as a fallback.
 use std::{env, path::{Component, PathBuf, Prefix}};
 use crate::pins;
+use winrust_common::location;
 
 const PROVIDER: &str = r"HKCU\Software\SyncEngines\Providers\OneDrive";
 
@@ -24,7 +25,7 @@ fn collect(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
         // These are local folders; do not probe a UNC path or a device namespace from a stale registry entry.
         if !path.is_absolute() || !matches!(path.components().next(),
             Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))) { continue; }
-        let Some(path) = pins::normalize(&path).filter(|p| p.is_dir()) else { continue };
+        let Some(path) = pins::normalize(&path).filter(|p| pins::there(location::of(p), || p.is_dir())) else { continue };
         if !roots.iter().any(|p| pins::same_path(p, &path)) { roots.push(path); }
     }
     roots

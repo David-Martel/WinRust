@@ -54,7 +54,7 @@ fn current() -> Option<Arc<Watch>> {
 }
 
 pub(super) fn start(h: HWND, dir: &Path) {
-    if !dir.is_absolute() || super::poll::network_path(dir, ui::known_local_drive) != Some(false) { return; }
+    if !dir.is_absolute() || super::poll::slow_dir(dir, winrust_common::location::of) != Some(false) { return; }
     if current().is_some() {
         calc_dir_folder_sizes(h, true, Some(AUTO_SIZE_MAX_DIRS));
         return;
