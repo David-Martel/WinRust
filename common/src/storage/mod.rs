@@ -2,6 +2,7 @@
 //! All Win32 device queries open handles with `desired_access = 0` (no administrator rights required).
 mod parse;
 mod temperature;
+mod virtual_host;
 pub use parse::{
     MediaKind, PhysicalDiskProfile, bus_name, classify_media, parse_adapter_descriptor, parse_alignment_descriptor,
     parse_bool_descriptor, parse_device_descriptor, parse_disk_extents,
@@ -77,18 +78,21 @@ pub fn drive_letter_for_path(path: &Path) -> Option<char> {
 /// Queries the physical disk numbers backing `drive` via `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` (no admin).
 /// Handles `ERROR_MORE_DATA` with a bounded 2-attempt retry capped at `MAX_EXTENTS`.
 pub fn volume_physical_disks(drive: char) -> Result<Vec<u32>, u32> {
-    const EXTENTS_OFF: usize = std::mem::offset_of!(VOLUME_DISK_EXTENTS, Extents);
-    const EXTENT_SIZE: usize = size_of::<DISK_EXTENT>();
     let (letter, _) = drive_index(drive).ok_or(ERROR_INVALID_PARAMETER)?;
     if is_skipped_drive_type(drive_type(letter)) || location::of_letter(letter).slow() { return Err(ERROR_NOT_SUPPORTED); }
-    let h = open_device(&format!(r"\\.\{letter}:"))?;
+    volume_extents(open_device(&format!(r"\\.\{letter}:"))?.0)
+}
+
+fn volume_extents(h: HANDLE) -> Result<Vec<u32>, u32> {
+    const EXTENTS_OFF: usize = std::mem::offset_of!(VOLUME_DISK_EXTENTS, Extents);
+    const EXTENT_SIZE: usize = size_of::<DISK_EXTENT>();
     let mut cap = 8usize;
     for attempt in 0..2 {
         let byte_len = EXTENTS_OFF + cap * EXTENT_SIZE;
         let mut aligned = vec![0u64; byte_len.div_ceil(8)];
         let mut n = 0u32;
         let ok = unsafe {
-            DeviceIoControl(h.0, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, ptr::null(), 0, aligned.as_mut_ptr() as _, byte_len as u32, &mut n, ptr::null_mut())
+            DeviceIoControl(h, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, ptr::null(), 0, aligned.as_mut_ptr() as _, byte_len as u32, &mut n, ptr::null_mut())
         };
         let bytes = unsafe { std::slice::from_raw_parts(aligned.as_ptr() as *const u8, (n as usize).min(byte_len)) };
         if ok != 0 {
@@ -159,13 +163,14 @@ where
 
 /// Probes the physical disk(s) behind `drive`. Returns `Err(ERROR_NOT_SUPPORTED)` for network/cloud/optical/missing
 /// drives (matching `volume_physical_disks`) without opening them. Falls back to querying the volume handle
-/// directly when `PhysicalDrive{N}` is unavailable (e.g. VeraCrypt / RAMDisk).
+/// directly when `PhysicalDrive{N}` is unavailable (e.g. VeraCrypt / RAMDisk). A VHD or VHDX gets the class of the disk
+/// under it (`virtual_host.rs`).
 pub fn probe_volume(drive: char) -> Result<PhysicalDiskProfile, u32> {
     let (letter, _) = drive_index(drive).ok_or(ERROR_INVALID_PARAMETER)?;
     if is_skipped_drive_type(drive_type(letter)) || location::of_letter(letter).slow() { return Err(ERROR_NOT_SUPPORTED); }
     resolve_volume_profile(
         || volume_physical_disks(letter),
-        probe_physical_disk,
+        |n| probe_physical_disk(n).map(virtual_host::with_host_media),
         || {
             let h = open_device(&format!(r"\\.\{letter}:"))?;
             probe_handle(h.0, None)
@@ -204,12 +209,13 @@ pub fn cached_volume_profile(drive: char) -> PhysicalDiskProfile {
     }
 }
 
-/// Cached physical disk numbers for `path` (fixed/removable drive letters only).
+/// Cached physical disk numbers for `path` (fixed/removable drive letters only). For a volume on a VHD or VHDX they are
+/// those of the disks under it, so that it does not count as a disk apart from the one that holds its file.
 pub fn physical_disks_for_path(path: &Path) -> Option<Vec<u32>> {
     let letter = drive_letter_for_path(path)?;
     let (_, idx) = drive_index(letter)?;
     if let Some(v) = EXTENTS_CACHE.lock().unwrap_or_else(|e| e.into_inner())[idx].clone() { return Some(v); }
-    let disks = volume_physical_disks(letter).ok()?;
+    let disks = virtual_host::host_disks(&volume_physical_disks(letter).ok()?);
     EXTENTS_CACHE.lock().unwrap_or_else(|e| e.into_inner())[idx] = Some(disks.clone());
     Some(disks)
 }
