@@ -31,8 +31,9 @@ fn classify(drive_type: u32, target: &str) -> Volume {
     const PROGRAM: &str = r"\device\volume{";
     const REDIRECTORS: [&str; 5] = [r"\device\lanmanredirector\", r"\device\mup\", r"\device\webdavredirector\", r"\device\nfsrdr\", r"\device\winfsp.mup\"];
     let target = target.to_ascii_lowercase();
-    if drive_type == REMOTE || REDIRECTORS.iter().any(|r| target.starts_with(r)) { return Volume::Network; }
+    // before the drive type: rclone with --network-mode calls itself a network drive, and its files are in the cloud all the same
     if target.starts_with(PROGRAM) { return Volume::Program; }
+    if drive_type == REMOTE || REDIRECTORS.iter().any(|r| target.starts_with(r)) { return Volume::Network; }
     if target.is_empty() || drive_type == NO_ROOT { return Volume::None; }
     Volume::Local
 }
@@ -90,7 +91,7 @@ pub fn may_read(path: &Path, attributes: u32) -> bool { !recalls(attributes) && 
 mod tests {
     use super::*;
 
-    /// Measured on 31 December 2026: Windows calls all of the first five fixed disks.
+    /// Measured on 31 December 2026: Windows calls the first three, the RAM disk and VeraCrypt fixed disks.
     #[test]
     fn clouds_that_look_like_disks_are_told_apart() {
         const FIXED: u32 = 3;
@@ -98,6 +99,7 @@ mod tests {
             ("NTFS, a ReFS VHDX, a USB disk", FIXED, r"\Device\HarddiskVolume3", Volume::Local),
             ("Google Drive", FIXED, r"\Device\Volume{b3a2f0c1-0000-11f1-9d3c-806e6f6e6963}", Volume::Program),
             ("rclone through WinFsp", FIXED, r"\Device\Volume{0d6c7a30-e5b1-11f1-9d41-e8c829e1a2b3}", Volume::Program),
+            ("rclone with --network-mode", REMOTE, r"\Device\Volume{0d6c7a30-e5b1-11f1-9d41-e8c829e1a2b3}\server\cloud", Volume::Program),
             ("a RAM disk", FIXED, r"\Device\ImDisk0", Volume::Local),
             ("VeraCrypt", FIXED, r"\Device\VeraCryptVolumeV", Volume::Local),
             ("a DVD", 5, r"\Device\CdRom0", Volume::Local),
