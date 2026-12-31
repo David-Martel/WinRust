@@ -3,6 +3,7 @@ use crate::*;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 mod follow;
+mod note;
 mod pace;
 mod tracker;
 mod walk;
@@ -78,7 +79,10 @@ fn rescan_drive(drive: char, sh: &Mutex<Shared>, tracker: Option<RefsTracker>, p
     let mut watch = DirWatch::open_drive(drive, pace.watch_bytes()).map_err(|e| format!("cannot watch {drive}:\\ (error {e})"))?;
     let t0 = Instant::now();
     let (tracker, lost) = follow::walk_into(sh, &mut watch, tracker, || walk::scan_drive_bg(drive))?;
-    pace.walked(t0.elapsed());
+    let took = t0.elapsed();
+    pace.walked(took);
+    let entries = lock(sh).idx.len();
+    note::add(drive, &walk_line(drive, took, entries));
     Ok((watch, tracker, lost))
 }
 
@@ -111,7 +115,7 @@ fn maintain(drive: char, sh: Arc<Mutex<Shared>>, mut watch: Option<DirWatch>, mu
             }
             // Windows does not say where events were lost: the whole drive is walked again, at the pace's leisure.
             let pause = pace.overflow(t0.elapsed());
-            eprintln!("{}", overflow_line(drive, pause));
+            note::add(drive, &overflow_line(drive, pause));
             follow::during_pause(&sh, w, tr, pause)
         }));
         if !matches!(outcome, Ok(Ok(()))) {
@@ -126,6 +130,27 @@ fn maintain(drive: char, sh: Arc<Mutex<Shared>>, mut watch: Option<DirWatch>, mu
         }
         rescan_now = true;
     }
+}
+
+fn walk_line(drive: char, took: Duration, entries: usize) -> String {
+    winrust_common::tf!(
+        "диск {drive}: просмотрен за {} с, записей: {}",
+        "walk of {drive}: took {} s, {} entries",
+        ar: "استغرق فحص {drive}: {} ث، العناصر: {}",
+        zh: "扫描 {drive}: 用时 {} 秒，共 {} 条记录",
+        ja: "{drive}: の走査に {} 秒、{} 件",
+        pt: "Varredura de {drive}: levou {} s, {} entradas",
+        cs: "Procházení {drive}: trvalo {} s, položek: {}",
+        de: "Durchsuchen von {drive}: dauerte {} s, {} Einträge",
+        fr: "Parcours de {drive}: {} s, {} entrées",
+        tr: "{drive}: taraması {} sn sürdü, {} kayıt",
+        ko: "{drive}: 검색에 {}초, 항목 {}개",
+        tw: "掃描 {drive}: 耗時 {} 秒，共 {} 筆記錄",
+        uk: "диск {drive}: переглянуто за {} с, записів: {}",
+        es: "recorrido de {drive}: {} s, {} entradas",
+        pl: "przejrzano {drive}: w {} s, wpisów: {}",
+        format!("{:.1}", took.as_secs_f64()), entries
+    )
 }
 
 fn overflow_line(drive: char, pause: Duration) -> String {

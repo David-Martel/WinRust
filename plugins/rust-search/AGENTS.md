@@ -14,12 +14,15 @@ the only documented limit is 64 KiB over a network. If opening or arming fails, 
 and 512 KiB, then 64 KiB. Other drive types, including network and unknown drives, use 64 KiB directly.
 
 An overflow says nothing about where events were lost, so the [whole drive is walked again](src/refs/mod.rs), by the
-rules in [`pace.rs`](src/refs/pace.rs): 2 s after a single overflow, then a pause that starts at the cost of the last walk
-and doubles with each further one, back to 2 s after 5 quiet minutes. The watch armed for that walk is 2 MiB, 8 MiB after overflows in a row.
+rules in [`pace.rs`](src/refs/pace.rs): 2 s after the first overflow, one walk's length after the second, and from the third
+in a row at least three, so walking takes at most a quarter of the time (never over 15 minutes; back to 2 s after 5 quiet
+minutes). The watch armed for that walk is 2 MiB, 8 MiB after overflows in a row.
 [`follow.rs`](src/refs/follow.rs) reads the watch during the pause and during the walk, so a new file is normally found
-within a fraction of a second. **A file whose event was lost is found at most 2 minutes later**, while a walk takes under
-a minute; with a slower walk no pause is added and it takes about two walks. Meanwhile the index does not call itself
-complete, so a folder search walks the folder itself.
+within a fraction of a second. **A file whose event was lost is found by the next walk**: within 2 minutes after a single
+overflow (walks under a minute) and under repeated ones while a walk takes under 25 s; else at most five walks later,
+about 5 minutes with 55 s walks and 25 with 300 s walks. Meanwhile the index does not call itself complete, so a folder
+search walks the folder itself. How long each walk took and each pause are written to `rs-search\refs-X.log` next to the
+index (the service has no console).
 
 A walk never writes the snapshot itself: the periodic writer does, at the pace of [`save_pause`](src/ntfs.rs).
 The ReFS USN journal, which would not overflow like this, is not read.
