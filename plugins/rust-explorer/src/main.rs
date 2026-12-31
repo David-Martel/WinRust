@@ -62,6 +62,7 @@ mod openwith; // "Open with…": Windows' picker, else our own list of the file 
 mod appchooser; // the "Choose an app" window of "Open with…": every app that can open the file, a search field, "Browse…" last
 mod drop_effect;
 mod startup; mod navigate; mod home;
+mod lanes; // one worker per volume: a drive that hangs holds up no other
 use home::{HOME, home_label, is_home, is_home_address};
 mod rowicons; mod thumbicons; // the icons of the file list and thumbnail placeholders, read in the background
 mod shell_badges; // registered shell icon overlays (cloud sync, version control) on file and folder icons

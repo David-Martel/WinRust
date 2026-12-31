@@ -281,7 +281,7 @@ pub(crate) fn maybe_auto_calc_folder_sizes(h: HWND, dir: &Path) {
     let journal = smart::enabled();
     let root = is_drive_root(dir);
     let indexed = root && !journal && everything_sizes_enabled()
-        && super::poll::network_path(dir, ui::known_local_drive) == Some(false);
+        && super::poll::slow_dir(dir, winrust_common::location::of) == Some(false);
     if should_auto_calc_folder_sizes(
         journal || auto_sizes_marker().exists(),
         thumbs,

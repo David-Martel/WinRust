@@ -136,6 +136,7 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
     let mut pending = if replace && !session_value(AUTOSTART_DONE) { store::enabled() } else { vec![] };
     let mut seen_procs = std::collections::HashSet::new();
     let mut watcher = crate::watch::OverlayWatch::new();
+    let mut stray = crate::watch::stray::Stray::default();
     loop {
         // Poll every second until the handoff so the bar and the desktop only need ~3 s of stable checks before
         // Explorer is ended; after that wait on process handles + Night Light registry notifications.
@@ -239,7 +240,7 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
         // unless it is only lent by Settings. Kill promptly (no long cooldown) so a stray never stays visible for more
         // than one 3 s poll tick; the tick itself bounds how often we act.
         if replace && killed && !winrust_common::settings::explorer_lent() {
-            let explorers = winrust_common::proc::shell_explorers();
+            let explorers = stray.look();
             if !explorers.is_empty() {
                 log(&format!("stray shell explorer detected: {}", explorers.len()));
                 kill_shell_explorer();

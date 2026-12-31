@@ -1,12 +1,11 @@
 //! Process helpers on plain Win32, so nobody has to start PowerShell (30-60 MB and 0.3 s) just to list or end a process.
+mod light;
+
 use std::{ffi::c_void, ptr::null_mut};
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+    Foundation::CloseHandle,
     System::{
-        Diagnostics::{
-            Debug::ReadProcessMemory,
-            ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS},
-        },
+        Diagnostics::Debug::ReadProcessMemory,
         Threading::{OpenProcess, TerminateProcess},
     },
 };
@@ -18,38 +17,17 @@ unsafe extern "system" {
     fn NtQueryInformationProcess(h: *mut c_void, class: u32, out: *mut c_void, len: u32, ret: *mut u32) -> i32;
 }
 
-/// Calls `f` with every running process (one snapshot).
-fn each(mut f: impl FnMut(&PROCESSENTRY32W)) {
-    unsafe {
-        let s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-        if s == INVALID_HANDLE_VALUE {
-            return;
-        }
-        let mut e: PROCESSENTRY32W = std::mem::zeroed();
-        e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-        let mut ok = Process32FirstW(s, &mut e) != 0;
-        while ok {
-            f(&e);
-            ok = Process32NextW(s, &mut e) != 0;
-        }
-        CloseHandle(s);
-    }
-}
-
 /// `(pid, exe name)` of every running process.
 pub fn list() -> Vec<(u32, String)> {
     let mut v = vec![];
-    each(|e| {
-        let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-        v.push((e.th32ProcessID, String::from_utf16_lossy(&e.szExeFile[..n])));
-    });
+    light::each(|pid, _, name| v.push((pid, name.to_string())));
     v
 }
 
 /// PID to parent PID in a single process snapshot.
 pub fn parent_ids() -> std::collections::HashMap<u32, u32> {
     let mut ids = std::collections::HashMap::new();
-    each(|p| { ids.insert(p.th32ProcessID, p.th32ParentProcessID); });
+    light::each(|pid, parent, _| { ids.insert(pid, parent); });
     ids
 }
 

@@ -30,6 +30,7 @@ mod chrome;
 mod chrome_menu;
 mod nav_pins;
 mod drives;
+mod drive_scan;
 mod nav_sections;
 pub(crate) mod drive_tiles;
 mod nav_bar;
@@ -72,6 +73,7 @@ pub use nav_pins::{HOME_ROW, nav_at, nav_hot, nav_pin_hot, nav_pin_zone, nav_ref
 pub(crate) use nav_pins::*;
 pub use drives::{command_row, FAVORITES, MAPDRIVE, drive_rows, drive_text, nav_dirty, nav_path};
 pub(crate) use drives::*;
+pub(crate) use drive_scan::{Answer as DriveAnswer, answered as drive_answered, poll as poll_drives, space_changed};
 pub use nav_sections::{nav_init, section_folded, set_section_folded, Section};
 pub(crate) use nav_sections::*;
 pub(crate) use drive_tiles::{free_text, usage_bar};
