@@ -142,16 +142,24 @@ pub(crate) unsafe fn paint(h: HWND, i: usize) {
             surf.fill_round(RECT { left: x, top: y, right: x + cw, bottom: y + ch }, fill, sc(4));
         }
         let Some(name) = sh.items.get(k) else { continue };
-        let path = item_path(sh, name);
-        let key = path.to_string_lossy().into_owned();
-        let idx = icons::icon(&ICONS, &key, std::time::Instant::now(), winrust_common::location::of(&path),
-            || {
-                let mut fi: SHFILEINFOW = std::mem::zeroed();
-                let found = SHGetFileInfoW(w(&key).as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON) != 0;
-                (found && fi.iIcon >= 0).then_some(fi.iIcon)
-            },
-            // the worker that read a mirrored folder saw which names are folders
-            || crate::general_icon(name, if sh.folder.is_some() { sh.mirror.dirs.contains(name) } else { path.extension().is_none() }));
+        let found = locate(sh, name);
+        // the worker that read a mirrored folder or listed a slow desktop saw which names are folders
+        let folder = found.as_ref().and_then(|f| f.1).unwrap_or_else(|| if sh.folder.is_some() { sh.mirror.dirs.contains(name) } else { Path::new(name).extension().is_none() });
+        let by_name = || crate::general_icon(name, folder);
+        // an item whose file is not known yet is drawn by its name alone
+        let idx = match found {
+            None => by_name(),
+            Some((path, _)) => {
+                let key = path.to_string_lossy().into_owned();
+                icons::icon(&ICONS, &key, std::time::Instant::now(), winrust_common::location::of(&path),
+                    || {
+                        let mut fi: SHFILEINFOW = std::mem::zeroed();
+                        let found = SHGetFileInfoW(w(&key).as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON) != 0;
+                        (found && fi.iIcon >= 0).then_some(fi.iIcon)
+                    },
+                    by_name)
+            }
+        };
         let (ix, iy, ipx) = if big { let px = sc(sh.px()); (x + (cw - px) / 2, y + sc(4), px) } else { (x + sc(3), y + (sc(ROW) - sc(16)) / 2, sc(16)) };
         if idx >= 0 {
             // Draw the cached high-DPI GpBitmap directly. The old HICON round-trip (GpBitmap -> GDI HICON -> GpBitmap

@@ -205,11 +205,11 @@ pub(crate) fn sort_sheet_items(sheet: &mut Sheet, col: usize) -> bool {
     let before = sheet.items.clone();
     let mut rows: Vec<Row> = sheet.items.iter().map(|name| {
         let path = item_path(sheet, name);
-        let md = fs::metadata(&path).ok();
+        let md = path.as_ref().and_then(|p| fs::metadata(p).ok());
         let dir = md.as_ref().is_some_and(|m| m.is_dir());
         let size = if dir { SIZE_UNKNOWN } else { md.as_ref().map_or(0, |m| m.len()) };
         let time = md.as_ref().map_or(0, |m| m.last_write_time());
-        let avail = crate::availability::state_at(&path, md.as_ref().map_or(0, |m| m.file_attributes()));
+        let avail = path.as_ref().map_or(0, |p| crate::availability::state_at(p, md.as_ref().map_or(0, |m| m.file_attributes())));
         Row { avail, display_date: None, name: name.clone(), dir, size, time, icon: -1, thumb: -2, hdr: false, grp: -1 }
     }).collect();
     crate::listing::sort_rows(&mut rows, col, true, None);
@@ -218,16 +218,6 @@ pub(crate) fn sort_sheet_items(sheet: &mut Sheet, col: usize) -> bool {
     // A sort that produced no movement still materializes the chosen order for a mirror whose runtime list had not
     // yet been persisted; the caller saves on any successful invocation below.
     changed
-}
-
-/// The real path of an item name: a folder sheet's folder, else the first desktop folder (the user's, then the
-/// public one) that holds the name — the listing merges both, so a fence may hold either kind.
-pub(crate) fn item_path(sheet: &Sheet, name: &str) -> PathBuf {
-    if let Some(d) = sheet.dir() { return d.join(name); }
-    let dirs = sh::desktop_dirs();
-    // painting asks this: a desktop redirected to a share or slow drive is not asked
-    for d in &dirs { let p = d.join(name); if !winrust_common::location::of(d).slow() && p.exists() { return p; } }
-    dirs.first().map_or_else(|| PathBuf::from(name), |d| d.join(name))
 }
 
 #[cfg(test)]

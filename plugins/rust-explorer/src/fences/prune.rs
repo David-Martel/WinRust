@@ -1,19 +1,20 @@
 //! Item sheets hold references to desktop files: one leaves its fence only when its file is really gone.
 
 use super::*;
-use std::collections::HashSet;
+use place::{LISTED, Names};
 
 static PRUNING: readers::Readers = Mutex::new(Vec::new());
 
-/// The names in a desktop folder, in lower case. None: it could not be listed.
-fn listed_names(dir: &Path) -> Option<HashSet<String>> {
-    fs::read_dir(dir).ok()?.map(|e| e.ok().map(|e| e.file_name().to_string_lossy().to_lowercase())).collect()
+/// One desktop folder's listing. Whether a name is a folder comes with it, at no further question.
+fn listed_names(dir: &Path) -> Names {
+    let folder = |e: &fs::DirEntry| e.metadata().is_ok_and(|m| m.file_attributes() & 0x10 != 0); // FILE_ATTRIBUTE_DIRECTORY
+    fs::read_dir(dir).ok()?.map(|e| e.ok().map(|e| (e.file_name().to_string_lossy().to_lowercase(), folder(&e)))).collect()
 }
 
 /// Whether an item stays in its fence: its desktop folder has it, or gave no answer. An item is the name of a file on one
 /// of the `desktops` or, for a row of the public desktop, its whole path.
-fn still_there(name: &str, desktops: &[(PathBuf, Option<HashSet<String>>)]) -> bool {
-    let has = |listed: &Option<HashSet<String>>, name: &str| listed.as_ref().is_none_or(|l| l.contains(&name.to_lowercase()));
+fn still_there(name: &str, desktops: &[(PathBuf, Names)]) -> bool {
+    let has = |listed: &Names, name: &str| listed.as_ref().is_none_or(|l| l.contains_key(&name.to_lowercase()));
     let path = Path::new(name);
     if !path.is_absolute() { return desktops.iter().any(|d| has(&d.1, name)); }
     let Some((dir, file)) = path.parent().zip(path.file_name()) else { return true };
@@ -37,7 +38,7 @@ pub(crate) fn prune_missing_item_members() {
     }
 }
 
-fn prune(dirs: &[PathBuf]) {
+pub(super) fn prune(dirs: &[PathBuf]) {
     let desktops: Vec<_> = dirs.iter().map(|d| (d.clone(), listed_names(d))).collect();
     let mut changed = vec![];
     if let Ok(mut fences) = FENCES.lock() {
@@ -57,6 +58,7 @@ fn prune(dirs: &[PathBuf]) {
             if dirty { changed.push(f.hwnd.get()); }
         }
     }
+    *LISTED.lock().unwrap_or_else(|e| e.into_inner()) = desktops;
     invalidate_hwnds(&changed);
 }
 
@@ -67,7 +69,7 @@ mod tests {
     #[test]
     fn a_desktop_that_does_not_answer_removes_no_item() {
         let (mine, public) = (PathBuf::from(r"C:\Users\me\Desktop"), PathBuf::from(r"C:\Users\Public\Desktop"));
-        let names = |n: &str| Some(HashSet::from([n.to_string()]));
+        let names = |n: &str| Some(std::collections::HashMap::from([(n.to_string(), false)]));
         let both = [(mine.clone(), names("a.lnk")), (public.clone(), names("game.lnk"))];
         assert!(still_there("A.lnk", &both) && !still_there("b", &both));
         assert!(still_there(r"C:\Users\Public\Desktop\Game.lnk", &both), "a public-desktop item is named by its path");
