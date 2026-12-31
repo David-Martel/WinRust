@@ -180,6 +180,12 @@ pub(super) fn arr_map(mons: &[display::Mon], bx: RECT) -> Map {
     Map { s, cx: (l + r) as f32 / 2.0, cy: (t + b) as f32 / 2.0, ox: (bx.left + bx.right) as f32 / 2.0, oy: (bx.top + bx.bottom) as f32 / 2.0 }
 }
 
+/// Text size (at 96 dpi) of the number on a display drawn `h` device px high: a small display beside a large one, both to
+/// scale, is lower than the usual size, and the number stuck out of it.
+pub(super) fn arr_number(h: i32, dpi: i32) -> f32 {
+    (h as f32 * 96.0 / dpi.max(1) as f32 * 0.6).clamp(8.0, 25.0)
+}
+
 /// The picture's rectangle on screen (device px), from the page's first arrangement slot.
 pub(super) fn arr_box(a: &App, cw: i32) -> Option<RECT> {
     let p = |v: i32| (v as f64 * (a.dpi as f64 / 96.0)) as i32;
@@ -283,6 +289,16 @@ pub(super) use values::stale;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A 1280x800 display beside a 3840x2400 one at 250 %: 50 px high in the picture, the number took 62.
+    #[test]
+    fn a_display_number_stays_inside_its_display() {
+        for (h, dpi) in [(50, 240), (20, 96), (40, 192), (158, 240)] {
+            let px = arr_number(h, dpi) * dpi as f32 / 96.0;
+            assert!(px <= h as f32 * 0.65, "{px} px of text in {h} at {dpi} dpi");
+        }
+        assert_eq!(arr_number(158, 240), 25.0, "large displays keep the usual size");
+    }
 
     #[test]
     fn transparency_is_opt_in_and_never_hides_the_window() {
