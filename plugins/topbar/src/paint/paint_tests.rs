@@ -19,6 +19,10 @@ fn battery_colour_prefers_charging_and_low_over_the_power_saver() {
     assert_eq!(battery_color(80, false, true, normal), warn);
     // nothing on: the bar's text colour
     assert_eq!(battery_color(80, false, false, normal), normal);
+    // on the charger, but with nothing to fall back on, or running down all the same: not a calm green
+    assert_eq!([0, 5, 6].map(|p| color_of(p, true, false, false, normal)), [bad, bad, good]);
+    assert_eq!([5, 60].map(|p| color_of(p, true, false, true, normal)), [bad, warn]);
+    assert_eq!(color_of(60, false, false, true, normal), normal, "on battery it is meant to run down");
 }
 
 #[test]

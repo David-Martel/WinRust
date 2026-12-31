@@ -186,6 +186,7 @@ pub(crate) unsafe fn battery(dc: HDC, cx: i32, cy: i32, pct: i32, ac: bool, col:
         81..=92 => symbols::BATTERY_6_BAR,
         _ => symbols::BATTERY_FULL,
     };
-    let col = if pct <= 20 && !ac { col } else { secondary() };
+    let trouble = if ac { pct <= crate::lowbat::EMPTY || crate::lowbat::losing() } else { pct <= 20 };
+    let col = if trouble { col } else { secondary() };
     symbol(dc, cx, cy, symbol_px(), shape, col);
 }
