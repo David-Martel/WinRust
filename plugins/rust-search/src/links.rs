@@ -14,9 +14,12 @@ pub(crate) fn learn_links(drive: char, h: HANDLE, idx: &mut Index) {
             None => {}
         })
     });
-    // shortcut: a table in so many pieces that its first record cannot list them is read in part; follow its attribute list if that is ever met
     idx.lost |= r != Ok(0);
-    if let Err(e) = r { eprintln!("{e}"); }
+    // said in the log: an index that lacks names is never saved, so every start scans the drive again
+    match r {
+        Ok(left) => if let Some(i) = winrust_common::mft::ScanIssue::table_cut_short(drive, left) { eprintln!("{}", i.message()); },
+        Err(e) => eprintln!("{e}"),
+    }
     idx.sort_links();
     idx.shrink();
 }
