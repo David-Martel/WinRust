@@ -16,6 +16,11 @@ use super::synth::{
 /// Win key on its own opens our Start. Runs on its own thread so a busy bar can never stall the system keyboard.
 pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     if n >= 0 {
+        // A frozen bar cannot act on what is swallowed here, and Win and Alt+Tab would be dead: keys go on as without a hook.
+        if pulse::stalled() {
+            let_go();
+            return CallNextHookEx(null_mut(), n, w, l);
+        }
         let k = &*(l as *const KBDLLHOOKSTRUCT);
         let down0 = w == WM_KEYDOWN as usize || w == WM_SYSKEYDOWN as usize;
         // the settings window waits for the new screenshot hotkey
@@ -289,6 +294,19 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
         }
     }
     CallNextHookEx(null_mut(), n, w, l)
+}
+
+/// Forgets what is held and swallowed: the releases that come while the bar is frozen are not looked at.
+fn let_go() {
+    for flag in [&SWITCHING, &WIN_ALONE, &CHORD_NEEDS_E8, &SWALLOWED_L] {
+        flag.store(false, Relaxed);
+    }
+    WIN_DOWN.store(0, Relaxed);
+    WIN_HELD.store(0, Relaxed);
+    ALT_DOWN.store(0, Relaxed);
+    SWALLOWED_WIN.store(0, Relaxed);
+    SWALLOWED_KEYS.with_borrow_mut(|keys| keys.clear());
+    unsafe { start_key::cancel_pending() }; // a Start waiting out a double tap would open when the bar is back
 }
 
 /// The modifiers held as the key `k` comes, as `sc::MOD_*` bits (Alt also from the key's own flag, set before Alt's state is).

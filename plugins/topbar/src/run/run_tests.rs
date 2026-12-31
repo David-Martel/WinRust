@@ -989,3 +989,19 @@ fn alt_tab_delegates_to_downstream_hooks_before_opening_switcher() {
     assert_eq!(alt_tab_action(true, true, None), AltTabAction::StepSwitcher);
     assert_eq!(alt_tab_action(true, false, None), AltTabAction::Swallow);
 }
+
+// A frozen bar cannot act on a swallowed key: Alt+Tab and Win would be dead for as long as it hangs.
+#[test]
+fn a_frozen_bar_lets_the_keys_through() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, WM_SYSKEYDOWN};
+    let _guard = super::hook::HOOK_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+    let tab = KBDLLHOOKSTRUCT { vkCode: 0x09, flags: LLKHF_ALTDOWN, ..unsafe { std::mem::zeroed() } };
+    let press = || unsafe { super::kb_hook(0, WM_SYSKEYDOWN as _, &tab as *const _ as _) };
+    crate::SWITCHING.store(true, Relaxed);
+    crate::pulse::beat();
+    assert_eq!(press(), 1, "a living bar takes Alt+Tab");
+    crate::pulse::set_beat_for_test(1);
+    assert_eq!(press(), 0, "a frozen one lets it through");
+    assert!(!crate::SWITCHING.load(Relaxed), "and forgets its switcher");
+    crate::pulse::set_beat_for_test(0);
+}

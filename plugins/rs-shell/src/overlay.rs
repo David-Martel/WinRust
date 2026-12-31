@@ -2,10 +2,10 @@ use crate::autostart::{
     AUTOSTART_DONE, autostart, claim_autostart, expected_autostart, fallback_commands, same_session, store,
     missing_autostart, record_running, session_value, start_night_light,
 };
-use crate::overlay_boot::{Handoff, claim_supervisor, desktop_window, start_topbar_fast};
+use crate::overlay_boot::{Handoff, claim_supervisor, desktop_window, end_desktop, start_topbar_fast};
 use crate::restarts::{PAUSE, Restarts, still_starting};
 use crate::schedule;
-use crate::shell::{bar_running, bar_up, dir, find_exe, find_explorer_exe, hotkey_loop, log, watch_stray_windows};
+use crate::shell::{bar_hwnd, bar_running, bar_up, dir, find_exe, find_explorer_exe, hotkey_loop, log, watch_stray_windows};
 use crate::{NO_WINDOW, quiet};
 use std::{
     os::windows::process::CommandExt,
@@ -105,6 +105,9 @@ pub(crate) fn overlay() {
         let ok = winrust_common::launch::executable_args(&desktop, &["--desktop"]);
         log(&format!("desktop spawn (user token) -> {ok}"));
     }
+    // a frozen one still has its window: ended here, and the watch below starts it again as after a crash
+    crate::hung::watch("bar", bar_hwnd, Some(crate::hung::BAR_END_EVENT), || {});
+    if policy.custom_desktop { crate::hung::watch("desktop", desktop_window, None, || {}); }
     if replace {
         // Explorer is being replaced: this thread watches, the main one owns Win+D / Win+E
         thread::spawn(move || overlay_watch(policy, desktop, up));
@@ -268,6 +271,7 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
                 restore_and_exit(
                     replace,
                     || { let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status(); },
+                    end_desktop,
                     start_shell_explorer,
                     || log("overlay: topbar keeps dying, system shell restored"),
                     std::process::exit,
@@ -277,9 +281,10 @@ fn overlay_watch(policy: DesktopPolicy, desktop: PathBuf, up: impl Fn() -> bool)
     }
 }
 
-/// Restores the taskbar (and Explorer when replaced) and exits the process so `hotkey_loop()` does not stay alive (#2725).
-fn restore_and_exit<R>(replace: bool, restore_bar: impl FnOnce(), restore_shell: impl FnOnce(), on_done: impl FnOnce(), exit: impl FnOnce(i32) -> R) -> R {
-    restore_bar(); if replace { restore_shell(); } on_done(); exit(0)
+/// Restores the taskbar (and Explorer when replaced, after our desktop is gone) and exits the process so `hotkey_loop()`
+/// does not stay alive (#2725).
+pub(crate) fn restore_and_exit<R>(replace: bool, restore_bar: impl FnOnce(), end_desktop: impl FnOnce(), restore_shell: impl FnOnce(), on_done: impl FnOnce(), exit: impl FnOnce(i32) -> R) -> R {
+    restore_bar(); if replace { end_desktop(); restore_shell(); } on_done(); exit(0)
 }
 
 /// Windows will not start a shell from a folder the user can write to (a boot from %LOCALAPPDATA% fell back to explorer),
@@ -320,12 +325,13 @@ mod tests {
         let code = restore_and_exit(
             true,
             || steps.borrow_mut().push("topbar"),
+            || steps.borrow_mut().push("desktop ended"),
             || steps.borrow_mut().push("explorer"),
             || steps.borrow_mut().push("log"),
             |c| { steps.borrow_mut().push("exit"); c },
         );
         assert_eq!(code, 0);
-        assert_eq!(*steps.borrow(), vec!["topbar", "explorer", "log", "exit"]);
+        assert_eq!(*steps.borrow(), vec!["topbar", "desktop ended", "explorer", "log", "exit"]);
     }
 
     #[test]
@@ -334,6 +340,7 @@ mod tests {
         let code = restore_and_exit(
             false,
             || steps.borrow_mut().push("topbar"),
+            || steps.borrow_mut().push("desktop ended"),
             || steps.borrow_mut().push("explorer"),
             || steps.borrow_mut().push("log"),
             |c| { steps.borrow_mut().push("exit"); c },

@@ -12,6 +12,20 @@ pub(crate) fn desktop_window() -> HWND {
     unsafe { FindWindowW(wide("Progman").as_ptr(), wide("rs-desktop").as_ptr()) }
 }
 
+/// Ends our desktop and waits for its window to go. An Explorer started while it is up takes it for the shell's and
+/// stays a host for folder windows: no taskbar comes (#324).
+pub(crate) fn end_desktop() {
+    use winrust_common::proc;
+    let ours = |p: &u32| crate::autostart::same_session(*p) && proc::cmdline(*p).is_some_and(|c| c.contains("--desktop"));
+    let pids: Vec<u32> = proc::pids("rust-explorer.exe").into_iter().filter(ours).collect();
+    pids.iter().for_each(|&p| proc::kill(p));
+    for _ in 0..50 {
+        if desktop_window().is_null() { break; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    log(&format!("desktop ended before Explorer starts: {}", pids.len()));
+}
+
 /// A hidden Progman counts as present for respawn, but not for ending Explorer (#3356).
 /// rust-explorer creates it before loading the desktop and only shows it after WM_CREATE.
 #[derive(Default)]

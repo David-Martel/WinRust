@@ -1,5 +1,5 @@
 use crate::autostart::{autostart, claim_autostart, launch};
-use crate::overlay::{start_app_runtime, start_shell_explorer};
+use crate::overlay::{restore_and_exit, start_app_runtime, start_shell_explorer};
 use crate::restarts::{Restarts, still_starting};
 use crate::{NO_WINDOW, quiet};
 use std::{os::windows::process::CommandExt, path::{Path, PathBuf}, ptr, sync::atomic::{AtomicBool, Ordering::Relaxed}, thread, time::{Duration, Instant}};
@@ -193,6 +193,16 @@ pub(crate) fn run_shell() {
     crate::overlay_boot::start_topbar_fast();
     let hotkeys = find_exe("reshell.exe"); // lives in topbar's folder, not ours
     if hotkeys.exists() { log(&format!("reshell spawn -> {:?}", quiet(&hotkeys).spawn().map(|_| ()))); }
+    // a frozen bar or desktop: ended, the bar then started again by the supervisor as after a crash. Nothing else starts
+    // the desktop again in this mode, so its watch does.
+    crate::hung::watch("bar", bar_hwnd, Some(crate::hung::BAR_END_EVENT), || {});
+    let mut desktop_starts = Restarts::new(Instant::now());
+    crate::hung::watch("desktop", crate::overlay_boot::desktop_window, None, move || {
+        if desktop_starts.allow(Instant::now()) {
+            let ok = winrust_common::launch::executable_args(&desktop, &["--desktop"]);
+            log(&format!("desktop respawn (user token) -> {ok}"));
+        }
+    });
     // the supervisor runs on its own thread; this one owns the hotkeys (RegisterHotKey needs the thread's message loop)
     thread::spawn(supervise);
     hotkey_loop();
@@ -314,11 +324,15 @@ pub(crate) fn supervise() {
                 unsafe { EnumWindows(Some(park), 0) };
             }
             BarAction::RestoreAndExit => {
-                log("shell: topbar keeps dying, system shell restored");
                 // topbar will not stay up: hand the session to explorer so the user is never left with nothing
-                let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status();
-                start_shell_explorer(); // ends ShellAppRuntime first, or Explorer never takes the desktop
-                std::process::exit(0);
+                restore_and_exit(
+                    true,
+                    || { let _ = quiet(find_exe("topbar.exe")).arg("--restore").creation_flags(NO_WINDOW).status(); },
+                    crate::overlay_boot::end_desktop,
+                    start_shell_explorer, // ends ShellAppRuntime first, or Explorer never takes the desktop
+                    || log("shell: topbar keeps dying, system shell restored"),
+                    std::process::exit,
+                );
             }
         }
     }
