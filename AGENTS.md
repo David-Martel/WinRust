@@ -26,11 +26,14 @@ Nested `AGENTS.md` files are loaded by most tools when you work in that folder; 
 ## Check every change
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\check.ps1            # clippy (warnings are errors) + tests, both projects
-powershell -ExecutionPolicy Bypass -File scripts\check.ps1 -p topbar  # one workspace package
+powershell -ExecutionPolicy Bypass -File build.ps1 check            # clippy (warnings are errors) + tests, both projects
+powershell -ExecutionPolicy Bypass -File build.ps1 check -p topbar  # one workspace package
 powershell -ExecutionPolicy Bypass -File scripts\shot-window.ps1 rust-settings out.png   # look at a window
 ```
 
+- Build, check and test through `build.ps1` (`./build.sh` in Git Bash), any cargo command as `build.ps1 cargo <arguments>`: it uses the
+  network sccache on PCs with CargoTools and keeps a PC's own Cargo settings out of the build. A new script calls `Invoke-WinRustCargo`
+  from `scripts\build-env.ps1`, never `cargo` itself.
 - Do **not** run `cargo fmt` expecting anything: the code is hand-formatted and `rustfmt.toml` disables it. Match the lines around yours.
 - `cargo test` alone tests only the installer's test targets. Use `--workspace`, or `check.ps1`.
 - `python -X utf8 scripts/check-adr-lines.py --base origin/main` (CI) checks the ADR-0001 file length: it warns over 300 lines
@@ -67,7 +70,7 @@ start the installer through `explorer.exe` (details in `docs/agents/gotchas.md`)
 One Cargo workspace (`target\`), except `plugins/rust-search` and `vendor/rust-glass`: they need `panic = "unwind"`
 or are separate projects. More in `docs/agents/gotchas.md`.
 
-Full build: `scripts\build-all.ps1`. Adding a plugin: `docs/agents/build-and-test.md`.
+Full build: `build.ps1`. Adding a plugin: `docs/agents/build-and-test.md`.
 
 ## Code shape
 

@@ -3,15 +3,18 @@
 # cargo only rebuilds what changed, so this is also the fast path after editing one plugin.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
+. "$PSScriptRoot\build-env.ps1"
 # Packaging and local updates expect native target/release paths, not redirected targets.
-if ($env:CARGO_TARGET_DIR -or $env:CARGO_BUILD_TARGET_DIR -or $env:CARGO_BUILD_TARGET) {
-    throw 'Unset Cargo target directory/target overrides before packaging'
+Use-WinRustBuildEnv {
+    if ($env:CARGO_TARGET_DIR -or $env:CARGO_BUILD_TARGET_DIR -or $env:CARGO_BUILD_TARGET) {
+        throw 'Unset Cargo target directory/target overrides before packaging'
+    }
 }
 function Build([string]$dir, [string[]]$a) {
     Push-Location $dir
     try {
         # A Cargo home can also redirect build.target-dir without setting either environment variable.
-        cargo build --release --locked --target-dir (Join-Path $dir 'target') --message-format=json-render-diagnostics @a | ForEach-Object {
+        Invoke-WinRustCargo (@('build', '--release', '--locked', '--target-dir', (Join-Path $dir 'target'), '--message-format=json-render-diagnostics') + $a) | ForEach-Object {
             $message = $_ | ConvertFrom-Json
             if ($message.reason -eq 'compiler-artifact' -and $message.executable) {
                 [IO.Path]::GetFullPath($message.executable)

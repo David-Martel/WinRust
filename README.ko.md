@@ -465,7 +465,7 @@ scripts/        빌드, 업데이트, 릴리스 스크립트
 
 Windows x64와 MSVC 도구체인이 포함된 Rust stable(1.95 이상)이 필요합니다.
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
+powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 결과: 플러그인이 모두 포함된 `target\release\plugin-launcher.exe`입니다. 빌드 전에 실행 중인 설치 프로그램을 닫으세요. 테스트: `cargo test --workspace` 및 `plugins\rust-search`에서 `cargo test`를 실행합니다. CI도 push마다 x64 및 ARM64 모두에서 같은 작업을 실행합니다 (`.github/workflows/build.yml`).
 

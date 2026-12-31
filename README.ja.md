@@ -461,7 +461,7 @@ scripts/        ビルド、更新、リリース
 
 Windows x64、Rust stable (1.95+) の MSVC ツールチェーンが必要です。
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
+powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 結果: `target\release\plugin-launcher.exe` (すべてのプラグイン入り)。先に実行中のインストーラーを閉じてください。テスト: `cargo test --workspace` (および `plugins\rust-search` での `cargo test`)。CI は push のたびに x64 と ARM64 の両方で同じ処理を実行します (`.github/workflows/build.yml`)。
 
