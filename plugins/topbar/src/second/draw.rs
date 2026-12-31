@@ -143,7 +143,9 @@ unsafe fn paint_horiz(hwnd: HWND, dc: HDC, cr: RECT, fonts: [HFONT; 4], alpha: u
             RECT { left, top, right: left + side.cell, bottom: bot }
         };
         glow(dc, CHEV, hot == CHEV, cell(0), pal().bg, tray::hover::color(), sc(8));
-        text(dc, if at_top() { "⌄" } else { "⌃" }, cell(0), pal().dim, DT_CENTER);
+        // the main bar's drawn arrow: the character is a small thin "^" in most fonts
+        let (c, chev_s) = (cell(0), crate::tray_grid::glyph_px_for_dpi(crate::display_scale(), (crate::tray_grid::metrics().glyph_box().1 / 2).max(5)));
+        chevron(dc, (c.left + c.right) / 2, (c.top + c.bottom) / 2, chev_s, if at_top() { 180.0 } else { 0.0 }, pal().dim);
         let size = sc(crate::tray::tray_px());
         TAPPS.with_borrow(|t| {
             for (k, &i) in kept.iter().enumerate() {

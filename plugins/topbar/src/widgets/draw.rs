@@ -55,7 +55,7 @@ pub(super) unsafe fn pill_colors(dc: HDC, f: HFONT, parts: &[Part], r: RECT, pil
 
 /// A battery like the bar's own: outline, the charge, the nub; a bolt over it while charging.
 unsafe fn battery(dc: HDC, x: i32, mid: i32, pct: u8, charging: bool, pill: u32, ink: u32) {
-    let col = battery_color(pct as i32, charging, false, ink);
+    let col = color_of(pct as i32, charging, false, false, ink);
     let (bw, bh) = (sc(22), sc(11));
     let by = mid - bh / 2;
     fill(dc, RECT { left: x, top: by, right: x + bw, bottom: by + bh }, col, sc(4));

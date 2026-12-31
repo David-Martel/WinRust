@@ -57,9 +57,17 @@ pub(crate) static CHARGING: AtomicBool = AtomicBool::new(false); // BatteryFlag 
 pub(crate) static SAVER: AtomicBool = AtomicBool::new(false);
 
 /// The colour of the PC's battery: green while plugged in, red at 15 % or less, yellow with the power saver on, `normal`
-/// otherwise. Charging and the low warning outrank the saver, as they do on Windows.
+/// otherwise. Charging and the low warning outrank the saver, as they do on Windows. Plugged in is not green when that
+/// would hide trouble: red while there is no reserve, yellow while the battery runs down all the same.
 pub(crate) fn battery_color(pct: i32, ac: bool, saver: bool, normal: u32) -> u32 {
-    if ac { GOOD } else if pct <= 15 { BAD } else if saver { WARN } else { normal }
+    color_of(pct, ac, saver, crate::lowbat::losing(), normal)
+}
+
+/// The same for any battery: `losing` = it runs down on the charger.
+pub(crate) fn color_of(pct: i32, ac: bool, saver: bool, losing: bool, normal: u32) -> u32 {
+    if ac {
+        if pct <= crate::lowbat::EMPTY { BAD } else if losing { WARN } else { GOOD }
+    } else if pct <= 15 { BAD } else if saver { WARN } else { normal }
 }
 
 /// Whether the battery's bars move now: only while it charges, and unless the animation is off (NoChargeAnim).
