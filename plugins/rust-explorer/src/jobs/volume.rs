@@ -45,7 +45,7 @@ fn seek_probe(p: &Path) -> Option<bool> {
             SEEK_CACHE[slot].store(1, Relaxed);
             Some(false)
         }
-        MediaKind::UnknownConservative => None,
+        MediaKind::UnknownConservative | MediaKind::Slow => None,
     }
 }
 
@@ -81,9 +81,12 @@ pub(super) fn separate_disks(a: &Path, b: &Path) -> bool {
 
 /// How many copy/delete threads the disks can take without starving the rest of the machine: one at a time on a
 /// spinning disk, four within one SSD, two when a probe could not tell, and the usual up-to-8 only when both ends are
-/// separate SSDs. A failed probe must never turn a slow disk into 8 parallel I/O
+/// separate SSDs; one copy at a time to or from a share or a cloud drive. A failed probe must never turn a slow disk into 8 parallel I/O
 /// streams, which is what made moving a big folder freeze the window and the taskbar.
 pub(super) fn io_threads(from: &[PathBuf], to: Option<&Path>) -> usize {
+    // no parallel copies to or from a share or a cloud drive
+    let slow = |p: &Path| winrust_common::location::of(p).slow();
+    if to.is_some_and(|to| slow(to) || from.iter().any(|p| slow(p))) { return 1; }
     let probes: Vec<Option<bool>> = from.iter().map(|p| seek_probe(p)).collect();
     let dest = to.map(seek_probe);
     if probes.contains(&Some(true)) || dest == Some(Some(true)) {
@@ -109,22 +112,7 @@ pub(super) const BIG: u64 = 256 << 20;
 pub(super) const REMOTE_RAW: u64 = 16 << 20;
 
 /// Whether `p` is on a network share (a UNC path or a mapped drive).
-pub(super) fn is_remote(p: &Path) -> bool {
-    use std::path::{Component, Prefix};
-    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
-    const DRIVE_REMOTE: u32 = 4;
-    match p.components().next() {
-        Some(Component::Prefix(k)) => match k.kind() {
-            Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
-            Prefix::Disk(b) | Prefix::VerbatimDisk(b) => {
-                let root: Vec<u16> = [b as u16, b':' as u16, b'\\' as u16, 0].to_vec();
-                unsafe { GetDriveTypeW(root.as_ptr()) == DRIVE_REMOTE }
-            }
-            _ => false,
-        },
-        _ => false,
-    }
-}
+pub(super) fn is_remote(p: &Path) -> bool { winrust_common::location::of(p) == winrust_common::location::Volume::Network }
 
 /// Null-terminated wide path for the Win32 file calls. Close to MAX_PATH it gets the \\?\ prefix (\\?\UNC\ for a share), as std::fs
 /// does for its own calls; shorter paths stay as they are. The prefix turns off normalization, so the path is made absolute first.
@@ -248,6 +236,15 @@ mod tests {
         let (here, share) = (std::env::temp_dir(), Path::new(r"\\server\share"));
         assert!(!separate_disks(&here, &here.join("sub")));
         assert!(!separate_disks(&here, share) && !separate_disks(share, &here));
+    }
+
+    #[test]
+    fn nothing_is_copied_in_parallel_to_or_from_a_share() {
+        use super::io_threads;
+        let (here, share) = (std::env::temp_dir(), std::path::PathBuf::from(r"\\server\share"));
+        assert_eq!(io_threads(std::slice::from_ref(&here), Some(&share)), 1);
+        assert_eq!(io_threads(std::slice::from_ref(&share), Some(&here)), 1);
+        assert_eq!(io_threads(std::slice::from_ref(&share), None), 2, "deleting there stays as it was");
     }
 
     #[test]

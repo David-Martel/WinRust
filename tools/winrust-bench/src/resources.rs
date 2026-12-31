@@ -78,6 +78,7 @@ fn media_label(kind: MediaKind) -> &'static str {
         MediaKind::Ssd => "ssd",
         MediaKind::Hdd => "hdd",
         MediaKind::UnknownConservative => "unknown-conservative",
+        MediaKind::Slow => "slow",
     }
 }
 

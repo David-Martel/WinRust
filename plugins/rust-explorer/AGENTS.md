@@ -34,12 +34,12 @@ The stock image assertion assumes no custom shortcut icon override.
 | `exact.rs` | std::fs for files whose name an ordinary path cannot say (`foo.`, `nul`): file jobs use it as `fs`; a row's file is `row_path`, never `dir.join(name)`. |
 | `explorer_pins.rs` | Windows Explorer's pinned Quick access folders, read from its `.automaticDestinations-ms` Jump List (`DestList` stream) so a first run can import them (#1109). |
 | [`fences/`](src/fences/mod.rs) | Desktop fences, mirrored folders, painting, menus and OLE drops. The watchdog logs up to three missed probes. Keep hang diagnostics outside the affected process to avoid freezing the desktop during icon loads. |
-| `finding/` | search, folder sizes, network drives and the pane's "Recent files" (`mod.rs`, `providers.rs` = where a picture or icon of a file may come from, `gone.rs`, `indexed.rs` = answers of the rust-search service, on workers, `net.rs`, `lan.rs` = the computers of the Network page, `recent.rs`, `scope.rs`, `local.rs`, `sizes.rs`). |
+| `finding/` | search, folder sizes, network drives and the pane's "Recent files" (`mod.rs`, `providers.rs` = where a picture or icon of a file may come from, automatic folder sizes and dates leave out shares and cloud drives (`sizes.rs`; a size the user asks for is still walked), `gone.rs`, `indexed.rs` = answers of the rust-search service, on workers, `net.rs`, `lan.rs` = the computers of the Network page, `recent.rs`, `scope.rs`, `local.rs`, `sizes.rs`). |
 | `folders.rs` | what is remembered about each folder: its sort order, its view (a folder without one takes that of the nearest folder above) and how often it is opened (`folders.txt`). |
 | `goto/` | Goto context submenu: hot-reloaded `goto.txt` bookmarks, quick access, drives, and copy/move to favorite folders (`mod.rs`, `config.rs`, `action.rs`). |
 | `handlers/` | the big arms of the window procedure. |
 | `icons_only.rs` | "Always show icons, never thumbnails" (#2856): Windows `IconsOnly` setting and `DisableThumbnails` policy, live sync across windows and desktop. |
-| `jobs/` | Background file jobs (`mod.rs`, `walk.rs`, `volume.rs`, `copy.rs`, `delete.rs`, `archive.rs`, `tar_rar.rs`). |
+| `jobs/` | Background file jobs (`mod.rs`, `walk.rs`, `volume.rs`, `copy.rs`, `delete.rs`, `archive.rs`, `tar_rar.rs`). One copy thread to or from a share or a cloud drive (`common::location`); a move there still compares every byte before the source goes. |
 | `jump_list.rs` | the pinned folders in the taskbar's Jump List (#3238): written at window start and after each change of the pins, on a thread of its own. |
 | `labels.rs` | colour labels of folders (#2191): the file, the menu, the "Favorites" of the left pane. |
 | `layouts/` | desktop icon history, manual checkpoints and undo restore. |

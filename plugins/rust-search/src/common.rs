@@ -9,6 +9,7 @@ pub const DRIVE_FIXED: u32 = 3;
 
 #[allow(unused_imports)] // each binary uses its own part
 pub use winrust_common::search::{ask, drive_letters, pipe_name};
+use winrust_common::location::{self, Volume};
 
 /// Volume file systems supported by rust-search.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,9 +30,16 @@ pub fn parse_volume_fs(fs_name: &str) -> Option<VolumeFs> {
     }
 }
 
-/// Fixed (non-removable, non-network) NTFS or ReFS volumes are auto-indexed.
-pub fn classify_fixed_volume(drive_type: u32, fs_name: &str) -> Option<VolumeFs> {
-    (drive_type == DRIVE_FIXED).then(|| parse_volume_fs(fs_name)).flatten()
+/// Fixed (non-removable, non-network) NTFS or ReFS disks are auto-indexed. A cloud that Windows takes for such a disk (an
+/// rclone mount can even call itself NTFS) is not: reading all of it would go to the internet.
+pub fn classify_fixed_volume(drive_type: u32, volume: Volume, fs_name: &str) -> Option<VolumeFs> {
+    (drive_type == DRIVE_FIXED && !volume.slow()).then(|| parse_volume_fs(fs_name)).flatten()
+}
+
+/// What the boot task of `drive` indexes: nothing on a cloud that looks like a disk, so a task registered before this was
+/// known does not walk it.
+pub fn service_fs(volume: Volume, probe: impl FnOnce() -> Result<Option<VolumeFs>, u32>) -> Result<Option<VolumeFs>, u32> {
+    if volume.slow() { Ok(None) } else { probe() }
 }
 
 /// Queries the filesystem type of `drive` (`Ok(None)` = mounted but unsupported, e.g. FAT32/exFAT).
@@ -54,6 +62,8 @@ pub fn fixed_indexed_drives() -> Vec<char> {
     drive_letters()
         .into_iter()
         .filter(|&d| {
+            let volume = location::of_letter(d);
+            if volume.slow() { return false; } // without asking it anything
             let root: Vec<u16> = format!("{d}:\\").encode_utf16().chain([0]).collect();
             let mut fs = [0u16; 32];
             let (ty, ok) = unsafe {
@@ -65,7 +75,7 @@ pub fn fixed_indexed_drives() -> Vec<char> {
                 return false;
             }
             let len = fs.iter().position(|&c| c == 0).unwrap_or(fs.len());
-            classify_fixed_volume(ty, &String::from_utf16_lossy(&fs[..len])).is_some()
+            classify_fixed_volume(ty, volume, &String::from_utf16_lossy(&fs[..len])).is_some()
         })
         .collect()
 }
@@ -87,15 +97,25 @@ mod tests {
     }
 
     #[test]
+    fn a_cloud_that_looks_like_a_disk_is_not_indexed_unasked() {
+        for volume in [Volume::Program, Volume::Network] {
+            assert_eq!(classify_fixed_volume(DRIVE_FIXED, volume, "NTFS"), None, "{volume:?}");
+        }
+        assert_eq!(service_fs(Volume::Program, || panic!("the mount is not asked")), Ok(None));
+        assert_eq!(service_fs(Volume::Local, || Ok(Some(VolumeFs::Ntfs))), Ok(Some(VolumeFs::Ntfs)));
+        assert_eq!(service_fs(Volume::None, || Err(21)), Err(21), "a disk that is not there yet is waited for");
+    }
+
+    #[test]
     fn fixed_volume_filter_requires_drive_fixed() {
-        assert_eq!(classify_fixed_volume(DRIVE_FIXED, "NTFS"), Some(VolumeFs::Ntfs));
-        assert_eq!(classify_fixed_volume(DRIVE_FIXED, "ReFS"), Some(VolumeFs::Refs));
-        assert_eq!(classify_fixed_volume(DRIVE_FIXED, "refs"), Some(VolumeFs::Refs));
-        assert_eq!(classify_fixed_volume(DRIVE_FIXED, "FAT32"), None);
-        assert_eq!(classify_fixed_volume(DRIVE_FIXED, "exFAT"), None);
+        assert_eq!(classify_fixed_volume(DRIVE_FIXED, Volume::Local, "NTFS"), Some(VolumeFs::Ntfs));
+        assert_eq!(classify_fixed_volume(DRIVE_FIXED, Volume::Local, "ReFS"), Some(VolumeFs::Refs));
+        assert_eq!(classify_fixed_volume(DRIVE_FIXED, Volume::Local, "refs"), Some(VolumeFs::Refs));
+        assert_eq!(classify_fixed_volume(DRIVE_FIXED, Volume::Local, "FAT32"), None);
+        assert_eq!(classify_fixed_volume(DRIVE_FIXED, Volume::Local, "exFAT"), None);
         for non_fixed in [0, 1, 2, 4, 5, 6] {
-            assert_eq!(classify_fixed_volume(non_fixed, "NTFS"), None);
-            assert_eq!(classify_fixed_volume(non_fixed, "ReFS"), None);
+            assert_eq!(classify_fixed_volume(non_fixed, Volume::Local, "NTFS"), None);
+            assert_eq!(classify_fixed_volume(non_fixed, Volume::Local, "ReFS"), None);
         }
     }
 }
