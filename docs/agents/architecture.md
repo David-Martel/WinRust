@@ -56,8 +56,9 @@ parts of Windows. Each program is its own exe; none of them links to another. Th
 used for ReFS, FAT and exFAT uses documented Win32 directory APIs and works with the caller's normal permissions. Both paths share the
 same `Rec` map and `totals` aggregation.
 
-- NTFS MFT path: attribute lists are not followed. Extension records found in the MFT are merged into their base record, but data or
-  names outside the read MFT range can be missed. Folder index sizes and a directory's own size are not counted; hard links share one
+- NTFS MFT path: the pieces of `$MFT` itself come from its record 0 or, for a table in more pieces than fit there, from
+  `FSCTL_GET_RETRIEVAL_POINTERS` (`common/src/mft_extents.rs`). If Windows refuses that, what could not be read is reported as a scan
+  issue. Attribute lists of other files are not followed; their extension records are merged into the base record as they are met. Folder index sizes and a directory's own size are not counted; hard links share one
   MFT record and are counted once; reparse points are not followed; `$BadClus` (record 8) is excluded.
 - Directory-walk path: hard links are counted per directory entry. ReFS block clones share blocks, so the sum of per-file
   `AllocationSize` can exceed physical usage. Sparse files report their logical size separately from allocation. Inaccessible folders

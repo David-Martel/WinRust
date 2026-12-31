@@ -231,8 +231,8 @@ fn run_import_in(opts: &ImportArgs, fences_file: &Path, desktop: Result<Vec<Stri
         };
         let (merged, added) = apply_import(&existing, &p.fences);
         if added.fences > 0 {
-            if let Some(dir) = fences_file.parent() { let _ = fs::create_dir_all(dir); }
-            if let Err(e) = fs::write(fences_file, merged) {
+            // the user's fences are already in this file: a full disk must not leave half of them
+            if let Err(e) = winrust_common::style::write_atomic_bytes(fences_file, merged.as_bytes()) {
                 say(&format!("{}: {e}", fences_file.display()));
                 return 1;
             }
