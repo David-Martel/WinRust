@@ -6,6 +6,9 @@
 //! The matching and merging below is plain Rust and tests on any host; reading the Apps folder and starting an app need
 //! the `apps` feature (COM through the `windows` crate).
 
+mod package;
+pub use package::id_of_exe;
+
 /// How a search row names an Apps folder item: `shell:AppsFolder\<app id>`, the address Windows itself uses.
 pub const ROW_PREFIX: &str = r"shell:AppsFolder\";
 
@@ -241,7 +244,7 @@ pub fn usage_name(row: &str, name: impl FnOnce(&str) -> Option<String>) -> Optio
 }
 
 #[cfg(feature = "apps")]
-pub use shell::*;
+pub use shell::{activate, activate_startup, apps_folder, catalog, drop_gone, load, name_of, proc_aumid, program_path, refresh_if_older};
 
 #[cfg(feature = "apps")]
 pub(crate) fn start_menu_bases() -> Vec<std::path::PathBuf> {
