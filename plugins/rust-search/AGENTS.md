@@ -55,7 +55,7 @@ service, or the journal is not read up to its end), it walks the folder after th
 | `bin/rs-launcher/` | `rs-launcher.exe` UI, window procedure, input/IME, launch/mods/hotkeys, context menu, purge flow, and GDI/GDI+ rendering |
 | `links.rs` | further names of hard linked files: read from the file table on the first scan (`common/src/mft_read.rs`), asked for again when the journal reports a change |
 | `watch.rs` | breaks off a pipe client that sends no request or does not read its answer |
-| `common.rs` | NTFS drive list and helpers shared by both programs |
+| `common.rs` | NTFS drive list and helpers shared by both programs; a cloud drive that looks like a disk (`winrust_common::location`) is neither offered, indexed by its boot task, nor listed |
 | `quick.rs` | instant rows above file results: calculator, Windows tools and settings by name |
 | `recent.rs` | search history |
 | `run.rs`, `run/suggest.rs` | Run mode (Win+R through topbar), history, and suggestion ranking |

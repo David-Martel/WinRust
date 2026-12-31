@@ -92,7 +92,7 @@ pub fn disk_info_for_formatted(number: u32, formatted: Option<u64>) -> DiskInfo 
         d.kind = match profile.media {
             MediaKind::Hdd => "HDD",
             MediaKind::Ssd | MediaKind::Nvme => "SSD",
-            MediaKind::UnknownConservative => "",
+            MediaKind::UnknownConservative | MediaKind::Slow => "",
         }
         .into();
     }

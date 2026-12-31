@@ -136,8 +136,8 @@ fn drive(dir: &Path) -> Option<char> {
     let Component::Prefix(prefix) = dir.components().next()? else { return None };
     let Prefix::Disk(letter) = prefix.kind() else { return None };
     let letter = char::from(letter);
-    // DRIVE_FIXED. Do not follow mapped drives, volume mounts, junctions or cloud placeholders.
-    if unsafe { GetDriveTypeW(w(&format!("{letter}:\\")).as_ptr()) } != 3 {
+    // A disk of this PC. Do not follow mapped drives, cloud drives, volume mounts, junctions or cloud placeholders.
+    if !super::walks_unasked(unsafe { GetDriveTypeW(w(&format!("{letter}:\\")).as_ptr()) }, winrust_common::location::of_letter(letter)) {
         return None;
     }
     for p in dir.ancestors() {

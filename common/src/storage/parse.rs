@@ -25,6 +25,8 @@ pub enum MediaKind {
     Ssd,
     Hdd,
     UnknownConservative,
+    /// A share or a cloud drive: a server or a program answers, no disk of this PC.
+    Slow,
 }
 
 impl MediaKind {
@@ -32,14 +34,14 @@ impl MediaKind {
     pub fn recommended_workers(self, cpus: usize) -> usize {
         match self {
             Self::Hdd => 1,
-            Self::UnknownConservative => cpus.clamp(1, 2),
+            Self::UnknownConservative | Self::Slow => cpus.clamp(1, 2),
             Self::Ssd | Self::Nvme => cpus.clamp(1, 8),
         }
     }
 
     /// Returns the more conservative of two media kinds (HDD > Unknown > SSD > NVMe).
     pub fn conservative(self, other: Self) -> Self {
-        let rank = |k| match k { Self::Nvme => 0, Self::Ssd => 1, Self::UnknownConservative => 2, Self::Hdd => 3 };
+        let rank = |k| match k { Self::Nvme => 0, Self::Ssd => 1, Self::UnknownConservative => 2, Self::Hdd => 3, Self::Slow => 4 };
         if rank(self) >= rank(other) { self } else { other }
     }
 

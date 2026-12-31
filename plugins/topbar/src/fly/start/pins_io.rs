@@ -243,7 +243,7 @@ pub(in crate::fly) fn find_loose_exes(hw: HWND) {
 const SHELL_PREFIX: &str = "shell:";
 
 /// Pure liveness rule for a Start pin: true only when the pinned file, shortcut target, or packaged app is
-/// confirmed uninstalled/deleted (preserving removable/network/UNC/device paths and built-in shell items).
+/// confirmed uninstalled/deleted (preserving removable/network/cloud-drive/UNC/device paths and built-in shell items).
 pub(super) fn is_pin_gone_by(
     path: &str,
     folder_ids: &HashSet<String>,

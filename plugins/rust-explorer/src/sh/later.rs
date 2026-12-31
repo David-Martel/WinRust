@@ -5,6 +5,7 @@
 use std::{path::{Path, PathBuf}, sync::Mutex};
 use windows::{core::*, Win32::{Foundation::*, Graphics::Gdi::HBITMAP, System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize}, UI::Shell::{Common::ITEMIDLIST, *}}};
 use super::fileop::wide;
+use crate::finding::Source;
 
 /// WTS_E_EXTRACTIONPENDING / WTS_E_FAILEDEXTRACTION / WTS_E_EXTRACTIONTIMEDOUT
 const STILL_MADE: HRESULT = HRESULT(0x8004_B205_u32 as i32);
@@ -27,12 +28,13 @@ pub(super) fn is_definitive_no_thumb(hr: HRESULT) -> bool {
     matches!(hr, FAILED_EXTRACTION | E_NOTIMPL | E_NOINTERFACE | REGDB_E_CLASSNOTREG)
 }
 
-/// The item's picture, at most `size` on a side, as an HBITMAP the caller deletes. Blocks: for worker threads.
-pub fn image(path: &PathBuf, size: i32) -> Option<isize> {
+/// The item's picture, at most `size` on a side, as an HBITMAP the caller deletes, from where `source` allows. Blocks: for
+/// worker threads.
+pub(crate) fn image(path: &PathBuf, size: i32, source: Source) -> Option<isize> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let bmp = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide(path).as_ptr()), None)
-            .and_then(|f| f.GetImage(SIZE { cx: size, cy: size }, SIIGBF_RESIZETOFIT));
+            .and_then(|f| f.GetImage(SIZE { cx: size, cy: size }, source.flags()));
         CoUninitialize();
         bmp.ok().map(|b| b.0 as isize)
     }
@@ -93,14 +95,27 @@ unsafe fn accept_or_reject_folder_thumb(path: &Path, bmp: HBITMAP) -> ThumbFetch
 }
 
 /// The picture of `path`, at most `t` pixels on a side. `make`: None only looks into Windows' thumbnail cache, else
-/// real thumbnail extraction runs (`SIIGBF_THUMBNAILONLY`).
+/// real thumbnail extraction runs (`SIIGBF_THUMBNAILONLY`), but not for a file that may not be read: see `Source`.
 pub(super) unsafe fn picture(path: &Path, t: i32, make: Option<(isize, u32)>) -> ThumbFetch {
+    // the cache is read without asking for the file's attributes
+    let source = if make.is_some() { Source::at(path) } else { Source::File };
+    unsafe { picture_from(source, path, t, make) }
+}
+
+unsafe fn picture_from(source: Source, path: &Path, t: i32, make: Option<(isize, u32)>) -> ThumbFetch {
     unsafe {
         let norm = PathBuf::from(path.to_string_lossy().replace('/', "\\"));
         let Ok(f) = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide(&norm).as_ptr()), None) else {
             return ThumbFetch::Transient;
         };
-        if let Some((main, era)) = make { return make_thumb(&f, t, main, era, path); }
+        if let Some((main, era)) = make {
+            if source != Source::Stored { return make_thumb(&f, t, main, era, path); }
+            // what Windows has kept, however small, else the icon of the type
+            return match f.GetImage(SIZE { cx: t, cy: t }, Source::Stored.flags()) {
+                Ok(bmp) => accept_or_reject_folder_thumb(path, bmp),
+                Err(_) => ThumbFetch::NoThumb,
+            };
+        }
         let Ok(bmp) = f.GetImage(SIZE { cx: t, cy: t }, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY) else {
             return ThumbFetch::Transient; // cache miss -> caller upgrades to `make = true`
         };
@@ -133,16 +148,17 @@ unsafe fn make_thumb(f: &IShellItemImageFactory, t: i32, main: isize, era: u32, 
 }
 
 /// The picture of `path`, at most `size` on a side. While the shell still makes it: a smaller one it has already, if any, and `main`
-/// hears when the right one is there. A file that is only in the cloud (not `here`) is not read for it, nor for an icon. Blocks.
-pub fn image_so_far(path: &Path, size: i32, here: bool, main: isize, era: u32) -> Option<isize> {
+/// hears when the right one is there. Only a file that is its own `source` is read for it, or for an icon. Blocks.
+pub(crate) fn image_so_far(path: &Path, size: i32, source: Source, main: isize, era: u32) -> Option<isize> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let size = SIZE { cx: size, cy: size };
         let bmp = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(PCWSTR(wide(&path.to_path_buf()).as_ptr()), None).and_then(|f| {
-            f.GetImage(size, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY).or_else(|e| {
+            f.GetImage(size, source.flags() | SIIGBF_THUMBNAILONLY).or_else(|e| {
                 let later = e.code() == STILL_MADE;
                 if later { listen(main, era, path); }
-                f.GetImage(size, if here && !later { SIIGBF_RESIZETOFIT } else { SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY })
+                let rest = if source == Source::File && !later { Source::File } else { Source::Stored };
+                f.GetImage(size, rest.flags())
             })
         });
         CoUninitialize();
@@ -204,6 +220,27 @@ mod tests {
             DeleteObject(wide_ok as _);
             DeleteObject(tall_ok as _);
         }
+    }
+
+    /// A file on a cloud drive that looks like a disk has no mark of its own: ordinary files stand in for it here.
+    #[test]
+    fn a_file_that_is_not_here_gets_no_picture_made_of_it() {
+        use windows_sys::Win32::Graphics::Gdi::DeleteObject;
+        unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
+        let dir = crate::finding::fixtures::dir("later");
+        let picture = |name: &str| crate::finding::fixtures::picture(&dir, name, false);
+        let drawn = |b: Option<isize>| b.inspect(|&b| unsafe { _ = DeleteObject(b as _) }).is_some();
+        let made = |source, p: &PathBuf| match unsafe { picture_from(source, p, 64, Some((0, 0))) } {
+            ThumbFetch::Image(b) => drawn(Some(b.0 as isize)),
+            _ => false,
+        };
+        assert!(made(Source::File, &picture("a.bmp")), "positive control");
+        assert!(!made(Source::Stored, &picture("b.bmp")), "the row's thumbnail");
+        assert!(drawn(image(&picture("c.bmp"), 64, Source::File)), "positive control");
+        assert!(!drawn(image(&picture("d.bmp"), 64, Source::Stored)), "the details pane");
+        assert!(drawn(image_so_far(&picture("e.bmp"), 64, Source::File, 0, 0)), "positive control");
+        assert!(!drawn(image_so_far(&picture("f.bmp"), 64, Source::Stored, 0, 0)), "the hover preview");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
