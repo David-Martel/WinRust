@@ -1,6 +1,6 @@
 //! rust-explorer: formatting, reading, diffing, and refreshing folder rows.
 
-use super::{auto_sizes_marker, group_by, pictures, sort_and_regroup, sort_rows};
+use super::{auto_sizes_marker, entries, group_by, pictures, sort_and_regroup, sort_rows};
 use crate::*;
 
 /// A Shift-click moves the focus but leaves the start of the range on the last plain click.
@@ -183,29 +183,18 @@ fn read_sorted(dir: &PathBuf, (col, asc): (usize, bool), complete: bool) -> Resu
     // fixed order, separate from the desktop's own rows; desk_sys gathers them from Windows' desktop-icon settings.
     let mut rows = vec![];
     for (n, d) in dirs.iter().enumerate() {
-        let rd = match exact::read_dir(d) {
-            Ok(rd) => rd,
-            Err(e) if n == 0 => return Err(e.raw_os_error()),
+        let d = exact::exact(d); // a folder with an odd name is asked for, and joined to, in its literal form
+        let listing = match entries::read(&d) {
+            Ok(listing) => listing,
+            Err(e) if n == 0 => return Err(e),
             Err(_) => continue,
         };
-        for entry in rd {
-            let e = match entry {
-                Ok(e) => e,
-                Err(e) if complete => return Err(e.raw_os_error()),
-                Err(_) => continue,
-            };
-            let m = e.metadata().ok();
+        if complete && let Some(code) = listing.broke { return Err(code); }
+        for e in &listing.entries {
             // a link's own marks count, not its target's: "Documents and Settings" is hidden, Users is not
             let shown = !desk() && SHOW_HIDDEN.load(Relaxed);
-            if m.as_ref().is_some_and(|m| concealed(m.file_attributes(), shown, SHOW_SYSTEM.load(Relaxed))) { continue; }
-            let m = if m.as_ref().is_none_or(|m| m.is_symlink() || (m.file_attributes() & 0x400 != 0)) {
-                fs::metadata(e.path()).ok().or(m)
-            } else {
-                m
-            };
-            let path = e.path();
-            let name = if n == 0 { exact::show_name(&e.file_name()) } else { exact::show_name(path.as_os_str()) };
-            rows.push(row_at(name, &path, m.as_ref()));
+            if concealed(e.attributes, shown, SHOW_SYSTEM.load(Relaxed)) { continue; }
+            rows.push(entries::row(&d, e, n != 0));
         }
     }
     if desk() { let fenced = fences::fenced_names(); rows.retain(|r| !fenced.contains(&r.name) && !Path::new(&r.name).file_name().is_some_and(|n| fenced.contains(&*n.to_string_lossy()))); } // a fence hides the names it holds (public-desktop rows carry their full path)

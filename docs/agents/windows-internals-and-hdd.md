@@ -153,9 +153,11 @@ the drive is scanned again (`good_to_start` in `ntfs.rs`). Neither crate is a de
 
 Four phases, each cancelable through an `AtomicU64` view generation:
 
-1. Names: `GetFileInformationByHandleEx(FileIdBothDirectoryInfo)` with a 64 KiB 8-byte-aligned buffer, as in
-   `common/src/mft_walk.rs:97` (crate-private today); fallback `FindFirstFileExW(FindExInfoBasic, FIND_FIRST_EX_LARGE_FETCH)`.
-   `finding/local.rs` still uses `FindFirstFileW`/`FindNextFileW`.
+1. Names: `GetFileInformationByHandleEx(FileFullDirectoryInfo)` with a 64 KiB 8-byte-aligned buffer, as in
+   `rust-explorer/src/listing/entries.rs`; `std::fs::read_dir` where the file system refuses it. Not
+   `FileIdBothDirectoryInfo` for a listing that needs no file IDs: 27 ms against 6.5 ms for 10,000 files on NTFS.
+   `common/src/mft_walk.rs` needs the sizes on disk and keeps it; `finding/local.rs` still uses
+   `FindFirstFileW`/`FindNextFileW`.
 2. Icons without touching the disk: `SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX` (done in `navigate/mod.rs:130`); properties with
    `GPS_FASTPROPERTIESONLY`.
 3. Thumbnails only for the rows in view, queued per `DiskNumber` (one at a time on an HDD), ordered by file ID; first
