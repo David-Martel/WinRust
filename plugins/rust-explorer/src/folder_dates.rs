@@ -154,7 +154,8 @@ pub(super) fn apply(dir: &Path, rows: &mut [Row]) {
 
 fn scan(dir: &Path, opts: Options, era: u32) -> Option<Dates> {
     let root: PathBuf = dir.components().take(2).collect();
-    if unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(w(&root.to_string_lossy()).as_ptr()) } != 3
+    let drive_type = unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(w(&root.to_string_lossy()).as_ptr()) };
+    if !crate::finding::walks_unasked(drive_type, winrust_common::location::of(dir))
         || fs::symlink_metadata(dir).ok()?.file_attributes() & 0x400 != 0 { return None; }
     let active = || wm::LISTING.is_live(era) && !jobs::busy() && live_options() == opts;
     let mut walk = Walk { left: 50_000, until: Instant::now() + Duration::from_secs(2) };

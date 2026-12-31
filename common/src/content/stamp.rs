@@ -47,7 +47,7 @@ pub(super) struct Probed {
 
 /// Probes `path` once on an open handle (following symlinks, rejecting directories, oversized files,
 /// and cloud-only placeholders). `stamp` is `None` if a reliable identity/change stamp cannot be read.
-pub(super) fn probe(path: &str, max_size: u64, in_cloud: u32) -> Option<Probed> {
+pub(super) fn probe(path: &str, max_size: u64) -> Option<Probed> {
     let file = fs::OpenOptions::new()
         .access_mode(0)
         .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
@@ -55,7 +55,7 @@ pub(super) fn probe(path: &str, max_size: u64, in_cloud: u32) -> Option<Probed> 
         .open(path)
         .ok()?;
     let m = file.metadata().ok()?;
-    if !m.is_file() || m.len() > max_size || m.file_attributes() & in_cloud != 0 {
+    if !m.is_file() || m.len() > max_size || crate::location::recalls(m.file_attributes()) {
         return None;
     }
     let last_write = m.last_write_time();

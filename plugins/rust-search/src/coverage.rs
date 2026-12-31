@@ -53,7 +53,8 @@ fn supported(d: char) -> bool {
         return false;
     }
     let len = target.iter().position(|&c| c == 0).unwrap_or(target.len());
-    if !direct_device(&String::from_utf16_lossy(&target[..len])) {
+    // a program's mount has a device of its own too: it is told apart by its name
+    if !direct_device(&String::from_utf16_lossy(&target[..len])) || winrust_common::location::of_letter(d).slow() {
         return false;
     }
     let path = [d as u16, b':' as u16, b'\\' as u16, 0];
