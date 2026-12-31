@@ -112,7 +112,8 @@ Open `\\.\X:` with access `0` (no admin needed, as in `jobs/volume.rs`), then:
 | `BusTypeNvme` | NVMe | 8 |
 | `IncursSeekPenalty == false` | SSD | 4 |
 | `IncursSeekPenalty == true` | HDD | 1 (QD 2 for sequential reads) |
-| USB, `BusTypeFileBackedVirtual` (VHD/VHDX), RAID, Spaces, any failed query, several disks | Unknown | 2 |
+| VHD/VHDX (`BusTypeFileBackedVirtual`) | the class of the disk that holds the file (`GetStorageDependencyInformation`, no admin); Unknown if that gives no answer | as its class |
+| USB, RAID, Spaces, any failed query, several disks | Unknown | 2 |
 
 A volume on several disks takes the slowest class among them. USB bridges and virtual disks often report wrong or no seek
 penalty: never promote them to SSD. `ERROR_INVALID_FUNCTION`/`ERROR_NOT_SUPPORTED` mean Unknown without a warning (as
