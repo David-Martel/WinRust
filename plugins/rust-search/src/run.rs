@@ -100,7 +100,7 @@ pub fn remember(line: &str) {
     remember_in(&mut h, line);
     if let Some(f) = history_file() {
         let _ = std::fs::create_dir_all(f.parent().unwrap());
-        let _ = std::fs::write(f, h.join("\n"));
+        let _ = winrust_common::style::write_atomic_bytes(&f, h.join("\n").as_bytes());
     }
 }
 

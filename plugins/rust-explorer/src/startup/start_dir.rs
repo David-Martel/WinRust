@@ -83,7 +83,7 @@ pub(crate) fn write_saved_to(path: &Path, value: Option<&str>) -> io::Result<()>
     match value.and_then(clean_saved) {
         Some(v) => {
             if let Some(d) = path.parent() { fs::create_dir_all(d)?; }
-            fs::write(path, v)
+            winrust_common::style::write_atomic_bytes(path, v.as_bytes())
         }
         None => match fs::remove_file(path) {
             Ok(()) => Ok(()),
@@ -347,5 +347,23 @@ mod tests {
                 assert!(!range.contains(&id), "start_dir menu id {id} overlaps {range:?}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod replace_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_write_keeps_the_old_start_folder() {
+        let dir = std::env::temp_dir().join(format!("rx-start-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("start.txt");
+        write_saved_to(&file, Some(r"C:\old")).unwrap();
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 3).open(&file).unwrap();
+        assert!(write_saved_to(&file, Some(r"C:\new")).is_err());
+        assert_eq!(read_saved_from(&file).as_deref(), Some(r"C:\old"));
+        drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

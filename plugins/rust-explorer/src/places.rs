@@ -89,7 +89,8 @@ pub(super) fn save_place(h: HWND) {
     let r = wp.rcNormalPosition;
     let f = place_file();
     let _ = fs::create_dir_all(f.parent().unwrap_or(&f));
-    let _ = fs::write(f, format!("{} {} {} {} {}", if wp.showCmd == SW_SHOWMAXIMIZED as u32 { "max" } else { "normal" }, r.left, r.top, r.right, r.bottom));
+    let place = format!("{} {} {} {} {}", if wp.showCmd == SW_SHOWMAXIMIZED as u32 { "max" } else { "normal" }, r.left, r.top, r.right, r.bottom);
+    let _ = winrust_common::style::write_atomic_bytes(&f, place.as_bytes());
 }
 
 /// Saved width (in DIP) of the left navigation pane: %APPDATA%\rust-explorer\nav.txt.
@@ -102,7 +103,7 @@ pub(super) fn load_nav_w() -> Option<i32> {
 pub(super) fn save_nav_w(w: i32) {
     let f = nav_file();
     let _ = fs::create_dir_all(f.parent().unwrap_or(&f));
-    let _ = fs::write(f, w.to_string());
+    let _ = winrust_common::style::write_atomic_bytes(&f, w.to_string().as_bytes());
 }
 
 /// A folder's sort order in folders.txt: `column ascending` (columns of sort_rows, 1 = ascending).

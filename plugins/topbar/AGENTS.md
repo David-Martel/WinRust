@@ -81,7 +81,7 @@ The taskbar replacement. `main.rs` declares modules, Win+X tables, and `main`, w
 | `mac/shapes.rs` | macOS dock rounded primitives and vector glyphs. |
 | `mac/system.rs` | macOS dock welcome page, user avatar, DIB helper, and update-aware power actions. |
 | `notif.rs` | The notifications under the calendar (#126): Windows keeps them, UserNotificationListener reads and dismisses |
-| `options.rs` | the settings files and use counters. |
+| `options.rs` | the settings files and use counters. Every one is written with `user_fs::write_atomic` (a test keeps it so): written in place, a full disk or a crash lost it. |
 | `paint/` | drawing the bar (`mod.rs`, `bar.rs`, `icons.rs`, `logo.rs`, `side_clock.rs`, `surface.rs`, `vertical.rs`, `paint_tests.rs`). |
 | `paint/app_logo.rs`, `paint/symbols.rs` | the user's own app logos (`%LOCALAPPDATA%\caelestia-icons`); Material Symbols outlines. |
 | `paint/caelestia*.rs` | drawing the Caelestia bar: its parts, the side bar and its text. |

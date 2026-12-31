@@ -96,7 +96,7 @@ fn read_opt_in(dir: &std::path::Path, name: &str) -> Option<u32> {
 
 fn write_opt_in(dir: &std::path::Path, name: &str, v: u32) {
     let f = dir.join(name);
-    let _ = if v == 0 { std::fs::remove_file(f) } else { std::fs::write(f, v.to_string()) };
+    let _ = if v == 0 { std::fs::remove_file(f) } else { winrust_common::style::write_atomic_bytes(&f, v.to_string().as_bytes()) };
 }
 
 pub(super) fn read_opt(name: &str) -> u32 {
@@ -723,5 +723,22 @@ mod tests {
         assert!(editors::extra_flag_state(110).is_none());
         let taskbar = sections::rows_for(cards::TopbarView::Taskbar);
         assert!(taskbar.iter().any(|r| matches!(r, Row::Hint(inner, _) if matches!(inner.as_ref(), Row::Switch(_, _, Op::BarFlag(110))))));
+    }
+}
+
+#[cfg(test)]
+mod replace_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_write_keeps_the_old_bar_setting() {
+        let dir = std::env::temp_dir().join(format!("rs-settings-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_opt_in(&dir, "topbar-size.txt", 40);
+        let held = std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::OpenOptions::new().read(true), 3).open(dir.join("topbar-size.txt")).unwrap();
+        write_opt_in(&dir, "topbar-size.txt", 56);
+        assert_eq!(std::fs::read_to_string(dir.join("topbar-size.txt")).unwrap(), "40");
+        drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

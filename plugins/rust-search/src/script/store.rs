@@ -36,7 +36,7 @@ pub(super) fn kv_write(f: &std::path::Path, kv: &[(String, String)], head: &str)
         body.push('\n');
     }
     body.extend(left.into_iter().map(|(k, v)| line(k, v)));
-    let _ = std::fs::write(f, body);
+    let _ = winrust_common::style::write_atomic_bytes(&f, body.as_bytes());
 }
 
 const MAX_DEPTH: usize = 64;

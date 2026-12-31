@@ -81,7 +81,7 @@ pub(crate) fn change(index: usize, op: usize) {
         }
         order.swap(index, target);
     }
-    if winrust_common::user_fs::write(path(), encode(&order)).is_ok() {
+    if winrust_common::user_fs::write_atomic(path(), encode(&order)).is_ok() {
         *ORDER.lock().unwrap() = order;
     }
 }

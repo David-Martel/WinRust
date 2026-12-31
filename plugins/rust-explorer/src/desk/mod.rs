@@ -178,6 +178,19 @@ pub fn save(list: HWND) {
     if !text.is_empty() { layouts::persist(list, &text); }
 }
 
+/// Saves the cells of the icons just moved and no others: what another icon shows may be a fit for the time a monitor is
+/// off. Returns the saved layout before and after, for undo; None: no layout is saved yet.
+fn save_moved(list: HWND, moved: &[usize]) -> Option<Option<(String, String)>> {
+    if RENAMING.load(Relaxed) { return None; }
+    let names = names();
+    if put(list, LVM_GETITEMCOUNT, 0, 0) as usize != names.len() { return None; }
+    let g = Grid::of(list);
+    let (_, source) = saved(&g);
+    let active = g.layout_grid();
+    let entries: Vec<_> = moved.iter().filter_map(|&i| Some((names.get(i)?.clone(), active.project(pos(list, &g, i), source)))).collect();
+    layouts::move_positions(list, &entries)
+}
+
 // Like relayout, do not pin a temporary fit while a monitor is unavailable.
 pub fn temporary_fit(list: HWND, names: &[String]) -> bool {
     let g = Grid::of(list);

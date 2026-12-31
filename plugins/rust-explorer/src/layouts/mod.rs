@@ -74,6 +74,17 @@ pub(super) fn rename_positions(h: HWND, names: &[(String, String)]) {
     if let Err(e) = Store::local().and_then(|s| s.rename_positions(names)) { report(h, e); }
 }
 
+/// None: nothing is saved yet, or the move could not be saved (the user is told).
+pub(super) fn move_positions(list: HWND, moved: &[(String, (i32, i32))]) -> Option<Option<(String, String)>> {
+    match Store::local().and_then(|s| s.move_positions(moved)) {
+        Ok(saved) => Some(saved),
+        Err(e) => {
+            report(unsafe { GetParent(list) }, e);
+            None
+        }
+    }
+}
+
 pub(super) fn add_positions(list: HWND, entries: &[(String, (i32, i32))], stale: Option<&str>) {
     if let Err(e) = Store::local().and_then(|s| s.add_positions(entries, stale)) { report(unsafe { GetParent(list) }, e); }
 }
@@ -202,6 +213,20 @@ mod tests {
             let names = [("a", "b"), ("b", "a"), ("c", "gone"), ("new", "newer")].map(|(old, new)| (old.to_string(), new.to_string()));
             s.rename_positions(&names).unwrap();
             assert_eq!(s.current().unwrap().as_deref(), Some("#cell\t100\t100\n0\t0\tb\n0\t100\ta\n0\t300\tother\n0\t400\tgone\n"));
+        });
+    }
+
+    // A drag while a monitor is off: the icons of that monitor are shown on this one meanwhile, and must not be saved so.
+    #[test]
+    fn a_moved_icon_leaves_the_entries_of_an_absent_monitor() {
+        isolated(|s| {
+            assert_eq!(s.move_positions(&[("A".into(), (200, 0))]).unwrap(), None, "nothing saved yet");
+            let initial = "-2000\t300\tOtherScreen\n0\t0\tA\n100\t0\tB\n200\t0\tdeleted\n";
+            s.persist(initial).unwrap();
+            let (before, after) = s.move_positions(&[("A".into(), (200, 0)), ("New".into(), (300, 0))]).unwrap().unwrap();
+            assert_eq!(before, initial);
+            assert_eq!(after, "-2000\t300\tOtherScreen\n100\t0\tB\n200\t0\tA\n300\t0\tNew\n");
+            assert_eq!(s.current().unwrap().as_deref(), Some(after.as_str()));
         });
     }
 
