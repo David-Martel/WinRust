@@ -9,7 +9,11 @@ pub(crate) unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARA
         if !desk() && m != WM_NULL && m == pins::changed_msg() { if wp != h as usize { ui::nav_refresh_pins(); } return 0; }
         if !desk() && m != WM_NULL && m == folders::changed_msg() { if wp != h as usize && !ui::searching() && folders::changed_is(lp, &cur_dir()) { reload_kept(h); } return 0; }
         if !desk() && m == WM_ACTIVATE {
-            if (wp & 0xffff) != WA_INACTIVE as usize { ui::nav_refresh_pins(); } else { ui::dismiss_tip(); }
+            if (wp & 0xffff) != WA_INACTIVE as usize {
+                ui::nav_refresh_pins();
+                listing::forget_pace(); // a cloud or share is looked at as soon as the user comes back, whatever listing it cost
+                PostMessageW(h, WM_TIMER, 11, 0);
+            } else { ui::dismiss_tip(); }
         }
         if desk() && m != WM_NULL && m == desktop::shadow::changed_msg() {
             if wp != h as usize { desktop::shadow::sync_desktop(h, ST.with_borrow(|st| st.list), true); }

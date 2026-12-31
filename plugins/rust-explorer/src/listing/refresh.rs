@@ -2,25 +2,28 @@
 //! handle on it would keep its parent folders from being renamed and its drive from being ejected.
 
 use super::load::load_rows;
-use super::poll::{ScanGuard, View, network_due, network_path, snapshot};
+use super::pace;
+use super::poll::{View, slow_dir, snapshot};
 use super::reader::{Answer, front};
 use super::rows::{rows_changed_from, rows_sorted, rows_sorted_complete};
 use super::select::{selected, selection_indices};
 use super::pictures;
+use crate::lanes::{self, Lanes};
 use crate::*;
 use std::cell::Cell;
 use std::sync::atomic::AtomicU32;
 use std::time::{Duration, Instant, SystemTime};
+use winrust_common::location;
 
 /// A fresh snapshot of the folder on screen; `print`: of its files' sizes and times.
-pub(crate) struct Changed { view: View, now: Option<SystemTime>, rows: Vec<Row>, network: bool, print: u64 }
+pub(crate) struct Changed { view: View, now: Option<SystemTime>, rows: Vec<Row>, slow: bool, print: u64 }
 
 thread_local! {
-    static LAST_NETWORK_SCAN: Cell<Option<Instant>> = const { Cell::new(None) };
     static LAST_LOOK: Cell<Option<Instant>> = const { Cell::new(None) }; // when the local folder was last read for files changed in place
     static SHOWN: Cell<(u32, u64)> = const { Cell::new((0, 0)) }; // the listing and the `print` its rows were compared with last
 }
 static LOOK_MS: AtomicU32 = AtomicU32::new(0); // how long reading the folder took then
+static POLLS: Lanes = Lanes::new("poll");
 
 /// A file written in place leaves the folder's own time alone, so its size and date show only when the folder is read again:
 /// so seldom that it takes 1 % of the time.
@@ -44,46 +47,34 @@ pub(super) fn gone(dir: &Path) -> bool {
     exact::metadata(dir).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) && dir.ancestors().last().is_some_and(Path::is_dir)
 }
 
-/// A local poll job dispatched to the single reusable poll worker so timer 11 does not spawn a new OS thread every 1.5s.
-struct LocalPoll { _guard: ScanGuard<'static>, view: View, look: bool, shown: (u32, u64), hw: isize, seen: Option<SystemTime> }
+/// One look at the folder on screen, done on the worker of its volume: a folder that hangs stops the looks there only.
+struct Poll { view: View, slow: bool, look: bool, shown: (u32, u64), hw: isize, seen: Option<SystemTime> }
 
-fn run_local_poll(job: LocalPoll) {
-    let LocalPoll { _guard, view, look, shown, hw, seen } = job;
+fn run_poll(job: Poll) {
+    let Poll { view, slow, look, shown, hw, seen } = job;
     if !wm::LISTING.is_live(view.era) { return; }
     let start = Instant::now();
-    let Some((now, rows)) = snapshot(false, look, seen, || changed_at(&view.dir), || rows_sorted(&view.dir, view.sort)) else {
+    // a slow folder must be read to its end: an enumeration that stops partway would take rows off the screen
+    let read = || if slow { rows_sorted_complete(&view.dir, view.sort) } else { rows_sorted(&view.dir, view.sort) };
+    let found = snapshot(slow, look, seen, || changed_at(&view.dir), read);
+    if slow { pace::listed(&view.dir, start.elapsed(), found.is_some()); }
+    let Some((now, rows)) = found else {
         if !gone(&view.dir) { return; }
         std::thread::sleep(Duration::from_secs(1)); // a build can delete its folder only to make it again
         if gone(&view.dir) && wm::LISTING.is_live(view.era) { let _ = wm::ROWS.post(hw, Answer::Gone(view)); }
         return;
     };
-    LOOK_MS.store(start.elapsed().as_millis() as u32, Relaxed);
+    if !wm::LISTING.is_live(view.era) { return; }
     let print = print_of(&rows);
-    if now == seen && shown == (view.era, print) { return; } // the usual case: nothing happened
-    if wm::LISTING.is_live(view.era) {
-        let _ = wm::ROWS.post(hw, Answer::Changed(Changed { view, now, rows, network: false, print }));
+    if !slow {
+        LOOK_MS.store(start.elapsed().as_millis() as u32, Relaxed);
+        if now == seen && shown == (view.era, print) { return; } // the usual case: nothing happened
     }
+    let _ = wm::ROWS.post(hw, Answer::Changed(Changed { view, now, rows, slow, print }));
 }
 
-fn send_local_poll(job: LocalPoll) {
-    use std::sync::{Mutex, mpsc::{SyncSender, TrySendError, sync_channel}};
-    static TX: Mutex<Option<SyncSender<LocalPoll>>> = Mutex::new(None);
-    let Ok(mut slot) = TX.lock() else { return };
-    if slot.is_none() {
-        let (tx, rx) = sync_channel::<LocalPoll>(1);
-        if std::thread::Builder::new().name("local-poll".into()).spawn(move || {
-            while let Ok(job) = rx.recv() { run_local_poll(job); }
-        }).is_ok() { *slot = Some(tx); }
-    }
-    if let Some(tx) = slot.as_ref() && matches!(tx.try_send(job), Err(TrySendError::Disconnected(_))) {
-        *slot = None;
-    }
-}
-
-/// Poll the active folder without keeping an open handle. A slow share has one worker of its own.
+/// Poll the active folder without keeping an open handle. Each volume has a worker of its own.
 pub(crate) unsafe fn refresh_if_changed(h: HWND) { unsafe {
-    static LOCAL_BUSY: AtomicBool = AtomicBool::new(false);
-    static NETWORK_BUSY: AtomicBool = AtomicBool::new(false);
     // a running copy / move / delete already owns the disks and reloads the list when it posts WM_JOB
     if RENAMING.load(Relaxed) || jobs::busy() || super::loading() { return; }
     let (list, dir) = ST.with_borrow(|st| (st.list, st.dir.clone()));
@@ -91,43 +82,21 @@ pub(crate) unsafe fn refresh_if_changed(h: HWND) { unsafe {
         if showing_drives() { InvalidateRect(list, ptr::null(), 0); } // This PC draws free space from the drive table: no reload, the selection stays
         if showing_drives() || dir.parent().is_none() { details::refresh(); }
     }
-    if ui::searching() || no_folder(&dir) || sh::is_portable(&dir) || unc_server(&dir).is_some() { return; }
-    let Some(network) = network_path(&dir, ui::known_local_drive) else { return; };
+    if ui::searching() || no_folder(&dir) || sh::is_portable(&dir) || unc_server(&dir).is_some() || in_zip() { return; }
+    let Some(slow) = slow_dir(&dir, location::of) else { return; };
     let now = Instant::now();
-    if network && !network_due(LAST_NETWORK_SCAN.get(), now) { return; }
-    let zip = in_zip();
-    if !network && zip { return; }
-    if !network && IsIconic(h) == 0 { super::size_watch::refresh(h, &dir); }
-    let Some(guard) = ScanGuard::claim(if network { &NETWORK_BUSY } else { &LOCAL_BUSY }) else { return; };
-    if network {
-        LAST_NETWORK_SCAN.set(Some(now));
-    } else if folder_dates::tick(&dir) {
+    if slow && !pace::due(&dir, now) { return; }
+    if !slow && IsIconic(h) == 0 { super::size_watch::refresh(h, &dir); }
+    let volume = lanes::key(&dir);
+    if POLLS.busy(&volume) { return; }
+    if !slow && folder_dates::tick(&dir) {
         ABSORB_POLLS.set(0);
         SEEN_CHANGE.set(None);
     }
-    let look = !network && IsIconic(h) == 0 && look_due(LAST_LOOK.get(), now, LOOK_MS.load(Relaxed));
-    if look { LAST_LOOK.set(Some(now)); }
-    let shown = SHOWN.get();
+    let look = !slow && IsIconic(h) == 0 && look_due(LAST_LOOK.get(), now, LOOK_MS.load(Relaxed));
     let view = View { era: wm::LISTING.current(), dir, sort: sorted_by() };
-    let (hw, seen) = (h as isize, SEEN_CHANGE.get());
-    if !network {
-        send_local_poll(LocalPoll { _guard: guard, view, look, shown, hw, seen });
-        return;
-    }
-    let _ = std::thread::Builder::new().spawn(move || {
-        let _guard = guard;
-        if !wm::LISTING.is_live(view.era) { return; }
-        let Some((now, rows)) = snapshot(true, false, seen, || changed_at(&view.dir), || rows_sorted_complete(&view.dir, view.sort)) else {
-            if zip || !gone(&view.dir) { return; }
-            std::thread::sleep(Duration::from_secs(1)); // a build can delete its folder only to make it again
-            if gone(&view.dir) && wm::LISTING.is_live(view.era) { let _ = wm::ROWS.post(hw, Answer::Gone(view)); }
-            return;
-        };
-        let print = print_of(&rows);
-        if wm::LISTING.is_live(view.era) {
-            let _ = wm::ROWS.post(hw, Answer::Changed(Changed { view, now, rows, network: true, print }));
-        }
-    });
+    let job = Poll { view, slow, look, shown: SHOWN.get(), hw: h as isize, seen: SEEN_CHANGE.get() };
+    if POLLS.run(&volume, move || run_poll(job)) && look { LAST_LOOK.set(Some(now)); }
 }}
 
 /// The folder still holds exactly the names on screen (folded groups included): nothing but our own rename happened.
@@ -210,28 +179,31 @@ pub(super) unsafe fn changed(h: HWND, mut c: Changed) { unsafe {
     // the window went on while the folder was read: the next tick looks again
     let current = ST.with_borrow(|st| c.view.matches(wm::LISTING.current(), &st.dir, sorted_by()));
     if !current || RENAMING.load(Relaxed) || jobs::busy() || ui::searching() { return; }
-    if !c.network && c.now == SEEN_CHANGE.get() {
+    if !c.slow && c.now == SEEN_CHANGE.get() {
         SHOWN.set((c.view.era, c.print));
         return take_in_place(h, &c.rows);
     }
-    if !c.network && ABSORB_POLLS.get() > 0 && same_names(&c.rows) { // our own rename's folder time landing late: take it, do not reload
+    if !c.slow && ABSORB_POLLS.get() > 0 && same_names(&c.rows) { // our own rename's folder time landing late: take it, do not reload
         ABSORB_POLLS.set(ABSORB_POLLS.get() - 1);
         SEEN_CHANGE.set(c.now);
         return;
     }
-    if in_use(ST.with_borrow(|st| st.list)) { return; } // the next tick
+    if in_use(ST.with_borrow(|st| st.list)) { // the next tick
+        if c.slow { pace::missed(); }
+        return;
+    }
     fill_known_sizes(&c.view.dir, &mut c.rows); // folder sizes that arrived since
     // A folder's write time can move without changing any visible row (hidden/temp files, metadata noise);
     // skipping reload avoids wiping thumbnails and restarting folder-size walks every 1.5 s.
     if !rows_changed_from(&c.view.dir, &c.rows) {
-        if !c.network { SEEN_CHANGE.set(c.now); }
+        if !c.slow { SEEN_CHANGE.set(c.now); }
         return;
     }
     // Only enumerate selected items when we actually need to replace the rows.
     let paths = selected().2;
     let range = ST.with_borrow(super::rows::RangeAnchor::capture);
-    let seen = if c.network { SEEN_CHANGE.get() } else { c.now };
-    load_rows(h, c.view.dir, seen, c.rows, c.network);
+    let seen = if c.slow { SEEN_CHANGE.get() } else { c.now };
+    load_rows(h, c.view.dir, seen, c.rows, c.slow);
     let (list, again) = ST.with_borrow(|st| (st.list, selection_indices(&st.dir, &st.rows, &paths)));
     let first = again.first().copied();
     for i in again {

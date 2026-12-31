@@ -207,11 +207,6 @@ pub(crate) fn drive_info(root: &str) -> Option<(String, &'static str, Option<(u6
         .or_else(|| DEVICES.with_borrow(|devs| devs.iter().find(|d| d.path.to_str() == Some(root)).map(|d| (d.name.clone(), portable_kind_label(), None))))
 }
 
-/// Classify from the sidebar's inventory without asking the filesystem again.
-pub(crate) fn known_local_drive(letter: u8) -> bool {
-    DRIVES.with_borrow(|drives| drives.iter().any(|d| d.root.as_bytes()[0].eq_ignore_ascii_case(&letter) && d.icon != SIID_DRIVENET))
-}
-
 pub fn drive_text(root: &str, column: i32) -> String {
     if let Some(s) = DRIVES.with_borrow(|drives| drives.iter().find(|d| d.root == root).map(|d| match column {
         0 => d.title.clone(),
@@ -343,7 +338,6 @@ mod nav_tab_tests {
         assert_eq!(super::device_icon(&phone), Some(50));
         assert!(super::has_device(&phone.join("Internal storage")));
         assert!(!super::has_device(&PathBuf::from(crate::sh::PORTABLE).join("Other")));
-        assert!(!super::known_local_drive(b'P'));
         assert_eq!(crate::exact::row_path(Path::new(crate::THIS_PC), &rows[1].name), phone);
         assert_eq!(crate::up_target(&phone.join("Internal storage")), Some(phone.clone()));
         assert_eq!(crate::up_target(&phone), Some(PathBuf::from(crate::THIS_PC)));
