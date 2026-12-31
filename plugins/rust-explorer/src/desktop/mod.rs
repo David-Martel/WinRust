@@ -8,6 +8,8 @@ pub(super) use background::*;
 
 mod app_menu;
 mod menu;
+mod watch;
+pub(super) use watch::watch_desktop;
 pub(crate) mod shadow;
 pub(super) use menu::bg_menu;
 
@@ -68,22 +70,6 @@ pub(super) fn follow_bin(list: HWND) {
     if let Some(i) = i {
         put(list, LVM_REDRAWITEMS, i, i as isize);
         unsafe { desk_alpha::request_render(list) };
-    }
-}
-
-/// The desktop follows its folders without F5 (#286).
-pub(super) fn watch_desktop(hw: isize) {
-    use windows_sys::Win32::Storage::FileSystem::*;
-    use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
-    for dir in sh::desktop_dirs() {
-        std::thread::spawn(move || unsafe {
-            let c = FindFirstChangeNotificationW(w(&dir.to_string_lossy()).as_ptr(), 0, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
-            if c == INVALID_HANDLE_VALUE { return; }
-            while WaitForSingleObject(c, INFINITE) == 0 {
-                PostMessageW(hw as HWND, WM_DESKCHANGED, 0, 0);
-                if FindNextChangeNotification(c) == 0 { break; }
-            }
-        });
     }
 }
 

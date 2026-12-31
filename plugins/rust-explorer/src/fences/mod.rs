@@ -43,12 +43,13 @@ pub(crate) struct Sheet {
     items: Vec<String>,
     folder: Option<PathBuf>,
     watch: Option<mirror::FolderWatch>,
+    mirror: mirror::Mirror,
     view: View,
     scale: u32, // the icon size as a desktop size preset in percent (75/85/100/125): the same steps as the desktop's
 }
 
 impl Sheet {
-    fn new(title: &str) -> Sheet { Sheet { title: title.into(), items: vec![], folder: None, watch: None, view: View::Icons, scale: desktop::desktop_scale() } }
+    fn new(title: &str) -> Sheet { Sheet { title: title.into(), items: vec![], folder: None, watch: None, mirror: Default::default(), view: View::Icons, scale: desktop::desktop_scale() } }
     fn dir(&self) -> Option<&PathBuf> { self.folder.as_ref() }
     /// The icon size in DIP: the desktop's own icon size for the sheet's preset (a new fence starts at the desktop's).
     fn px(&self) -> i32 { crate::desk_metrics::desktop_metrics(self.scale).0 }
@@ -194,6 +195,7 @@ mod mirror;
 mod surface;
 mod icons;
 mod painting;
+mod prune;
 mod text;
 mod sheet_menu;
 mod merging;
@@ -215,6 +217,7 @@ pub(crate) use lifecycle::*;
 pub(crate) use layout::*;
 pub(crate) use snap::*;
 pub(crate) use mirror::*;
+pub(crate) use prune::prune_missing_item_members;
 pub(crate) use surface::*;
 pub(crate) use painting::*;
 pub(crate) use text::*;

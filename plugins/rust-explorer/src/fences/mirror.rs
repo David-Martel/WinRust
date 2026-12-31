@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{
     Foundation::{INVALID_HANDLE_VALUE, WAIT_TIMEOUT},
@@ -44,17 +45,24 @@ pub(crate) fn folder_sheet_title(folder: &Path) -> Option<String> {
     folder.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|n| !n.is_empty())
 }
 
-/// Reads a mirrored folder's direct children for its sheet. `std::fs::read_dir` follows the sync-root / reparse paths
-/// used by OneDrive and lists cloud-placeholder names without downloading file contents. Names are sorted
+/// A mirrored folder's direct children, each with whether it is a folder. `std::fs::read_dir` follows the sync-root / reparse
+/// paths used by OneDrive and lists cloud-placeholder names without downloading file contents. Names are sorted
 /// case-insensitively so the wall does not reshuffle between enumerations. None on an unavailable folder: the caller
 /// keeps its last successfully loaded names.
-pub(crate) fn folder_names(folder: &Path) -> Option<Vec<String>> {
+fn folder_entries(folder: &Path) -> Option<Vec<(String, bool)>> {
     let rd = fs::read_dir(folder).ok()?;
-    let mut names = Vec::new();
-    for entry in rd { names.push(entry.ok()?.file_name().to_string_lossy().into_owned()); }
-    names.sort_by_cached_key(|s| (s.to_lowercase(), s.clone()));
-    Some(names)
+    let mut entries = Vec::new();
+    for entry in rd {
+        let entry = entry.ok()?;
+        let dir = entry.metadata().is_ok_and(|m| m.file_attributes() & 0x10 != 0); // from the listing, no second question
+        entries.push((entry.file_name().to_string_lossy().into_owned(), dir));
+    }
+    entries.sort_by_cached_key(|e| (e.0.to_lowercase(), e.0.clone()));
+    Some(entries)
 }
+
+#[cfg(test)]
+pub(crate) fn folder_names(folder: &Path) -> Option<Vec<String>> { folder_entries(folder).map(|e| e.into_iter().map(|e| e.0).collect()) }
 
 /// Reconciles a live folder listing with the sheet's remembered display order: members still present keep their
 /// positions (including a manual drag or menu sort), names that disappeared are dropped, and newly created files are
@@ -66,50 +74,130 @@ pub(crate) fn merge_folder_order(existing: &[String], current_alpha: &[String]) 
     order
 }
 
-/// Refreshes one folder-backed sheet's runtime item list from disk while preserving the remembered relative order.
-/// True when the visible membership or order changed.
-pub(crate) fn refresh_sheet_folder(sheet: &mut Sheet) -> bool {
-    let Some(folder) = sheet.folder.as_deref() else { return false };
-    // Arm before reading so changes during enumeration trigger another pass. An unavailable
-    // folder or unsupported watch falls back to the next ordinary two-second poll.
-    sheet.watch = None;
+/// What is kept of a mirrored folder besides its names, while the session runs.
+#[derive(Default)]
+pub(crate) struct Mirror {
+    /// The names that are folders: a fence on a share or slow drive draws their icon without asking.
+    pub(super) dirs: HashSet<String>,
+    /// After a read that failed: not before this, and the pause that led to it.
+    retry: Option<(Instant, Duration)>,
+}
+
+/// The pause before an unavailable folder is read again: none at first (it may only have been replaced), then growing.
+fn next_pause(last: Option<Duration>) -> Duration {
+    match last {
+        None => Duration::ZERO,
+        Some(Duration::ZERO) => Duration::from_secs(4),
+        Some(p) => (p * 2).min(Duration::from_secs(60)),
+    }
+}
+
+/// Whether a mirrored folder is to be read: not while its watch is quiet, nor before the pause after a failure is over.
+fn wants_read(sheet: &Sheet, now: Instant) -> bool {
+    !sheet.watch.as_ref().is_some_and(FolderWatch::quiet) && sheet.mirror.retry.is_none_or(|(at, _)| now >= at)
+}
+
+/// The mirrored folders, each once. `now`: only those that want to be read; two sheets of one folder share its watch.
+fn folders_to_read<'a>(sheets: impl Iterator<Item = &'a Sheet>, now: Option<Instant>) -> Vec<PathBuf> {
+    let mut all: Vec<(PathBuf, bool)> = Vec::new();
+    for sheet in sheets {
+        let Some(folder) = sheet.folder.as_ref() else { continue };
+        let wants = now.is_none_or(|now| wants_read(sheet, now));
+        match all.iter_mut().find(|f| f.0 == *folder) {
+            Some(f) => f.1 &= wants,
+            None => all.push((folder.clone(), wants)),
+        }
+    }
+    all.into_iter().filter(|f| f.1).map(|f| f.0).collect()
+}
+
+/// A folder as it was read, and the watch armed before, so that a change during the reading triggers another pass.
+fn read_folder(folder: &Path) -> (Option<Vec<(String, bool)>>, Option<FolderWatch>) {
     let watch = FolderWatch::open(folder);
-    let Some(current) = folder_names(folder) else { return false };
+    let entries = folder_entries(folder);
+    let watch = watch.filter(|_| entries.is_some()); // unavailable: the next try arms again
+    (entries, watch)
+}
+
+/// Puts what was read into the sheet, preserving the remembered relative order. True when the visible membership or
+/// order changed.
+fn apply(sheet: &mut Sheet, entries: Option<&[(String, bool)]>, watch: Option<FolderWatch>, now: Instant) -> bool {
     sheet.watch = watch;
+    let Some(entries) = entries else {
+        let pause = next_pause(sheet.mirror.retry.map(|r| r.1));
+        sheet.mirror.retry = Some((now + pause, pause));
+        return false;
+    };
+    sheet.mirror.retry = None;
+    sheet.mirror.dirs = entries.iter().filter(|e| e.1).map(|e| e.0.clone()).collect();
+    let current: Vec<String> = entries.iter().map(|e| e.0.clone()).collect();
     let names = merge_folder_order(&sheet.items, &current);
     if sheet.items == names { return false; }
     sheet.items = names;
     true
 }
 
+/// Reading and applying in one go, as a worker and the desktop do between them.
+#[cfg(test)]
+pub(crate) fn refresh_sheet_folder(sheet: &mut Sheet) -> bool {
+    let Some(folder) = sheet.folder.as_deref() else { return false };
+    let (entries, watch) = read_folder(folder);
+    apply(sheet, entries.as_deref(), watch, Instant::now())
+}
+
+#[cfg(test)]
 fn poll_sheet_folder(sheet: &mut Sheet) -> bool {
-    if sheet.watch.as_ref().is_some_and(FolderWatch::quiet) { return false; }
-    refresh_sheet_folder(sheet)
+    wants_read(sheet, Instant::now()) && refresh_sheet_folder(sheet)
 }
 
-/// Initial load and explicit drops need an immediate listing even before a notification arrives.
-pub(crate) fn refresh_folder_sheets() {
-    update_folder_sheets(refresh_sheet_folder);
+/// The folders a worker is at, each with "read it once more". One worker a folder, so a share that hangs holds one thread.
+pub(super) type Reading = Mutex<Vec<(PathBuf, bool)>>;
+static READING: Reading = Mutex::new(Vec::new());
+
+/// Runs `work` for `folder` on a worker, unless one is still at it: then `again` has that one run it once more when it
+/// is done. False: no worker was started.
+pub(super) fn behind(reading: &'static Reading, folder: PathBuf, again: bool, mut work: impl FnMut(&Path) + Send + 'static) -> bool {
+    let lock = move || reading.lock().unwrap_or_else(|e| e.into_inner());
+    {
+        let mut at = lock();
+        if let Some(r) = at.iter_mut().find(|r| r.0 == folder) {
+            r.1 |= again;
+            return false;
+        }
+        at.push((folder.clone(), false));
+    }
+    let done = folder.clone();
+    let spawned = std::thread::Builder::new().spawn(move || loop {
+        work(&folder);
+        let mut at = lock();
+        match at.iter_mut().find(|r| r.0 == folder) {
+            Some(r) if r.1 => r.1 = false,
+            _ => return at.retain(|r| r.0 != folder),
+        }
+    });
+    if spawned.is_err() { lock().retain(|r| r.0 != done); }
+    spawned.is_ok()
 }
 
-pub(crate) fn poll_folder_sheets() {
-    update_folder_sheets(poll_sheet_folder);
-}
-
-// Note: `FENCES` stays locked while polling/refreshing mapped folders; on slow/offline network paths
-// a triggered `read_dir` can briefly delay UI reads until it returns.
-fn update_folder_sheets(refresh: fn(&mut Sheet) -> bool) {
+/// On a worker: reads `folder` with no lock held, then gives it to the sheets that still mirror it.
+fn read_into_fences(folder: &Path) {
+    let (entries, mut watch) = read_folder(folder);
+    let now = Instant::now();
     let mut changed = vec![];
+    let mut old = vec![]; // closed once the lock is gone: closing can wait for the share
     if let Ok(mut fences) = FENCES.lock() {
         for f in fences.iter_mut() {
             let mut dirty = false;
             let mut active_changed = false;
             for (k, sh) in f.sheets.iter_mut().enumerate() {
-                if sh.folder.is_none() { continue; }
-                if refresh(sh) {
+                if sh.folder.as_deref() != Some(folder) { continue; }
+                let dirs = sh.mirror.dirs.clone();
+                old.extend(sh.watch.take());
+                if apply(sh, entries.as_deref(), watch.take(), now) {
                     dirty = true;
                     if k == f.active { active_changed = true; }
                 }
+                dirty |= sh.mirror.dirs != dirs;
             }
             if active_changed { f.sel.borrow_mut().clear(); }
             if dirty { changed.push(f.hwnd.get()); }
@@ -118,31 +206,17 @@ fn update_folder_sheets(refresh: fn(&mut Sheet) -> bool) {
     invalidate_hwnds(&changed);
 }
 
-/// Drops item-sheet members whose real desktop file no longer exists (deleted, cut/moved or renamed through a Shell
-/// menu opened from the fence). They were only references, so keeping a ghost icon after a successful Shell verb
-/// would misrepresent the filesystem. The timer reconciles shortly after the Shell's asynchronous verb completes.
-pub(crate) fn prune_missing_item_members() {
-    let dirs: Vec<PathBuf> = sh::desktop_dirs();
-    if dirs.is_empty() { return; }
-    let mut changed = vec![];
-    if let Ok(mut fences) = FENCES.lock() {
-        for f in fences.iter_mut() {
-            let mut dirty = false;
-            let mut active_changed = false;
-            for (k, sh) in f.sheets.iter_mut().enumerate() {
-                if sh.folder.is_some() { continue; }
-                let before = sh.items.len();
-                sh.items.retain(|name| dirs.iter().any(|d| d.join(name).exists()));
-                if sh.items.len() != before {
-                    dirty = true;
-                    if k == f.active { active_changed = true; }
-                }
-            }
-            if active_changed { f.sel.borrow_mut().clear(); }
-            if dirty { changed.push(f.hwnd.get()); }
-        }
-    }
-    invalidate_hwnds(&changed);
+/// Initial load and explicit drops need a new listing even before a notification arrives. It comes from workers: the
+/// desktop's thread never reads a mirrored folder.
+pub(crate) fn refresh_folder_sheets() { read_folder_sheets(None); }
+
+/// The desktop's 2 s tick.
+pub(crate) fn poll_folder_sheets() { read_folder_sheets(Some(Instant::now())); }
+
+fn read_folder_sheets(now: Option<Instant>) {
+    let folders = FENCES.lock().map(|f| folders_to_read(f.iter().flat_map(|f| f.sheets.iter()), now)).unwrap_or_default();
+    // asked by name (no `now`), a folder being read is read again: the reading may have begun before the change
+    for folder in folders { behind(&READING, folder, now.is_none(), read_into_fences); }
 }
 
 /// Sorts a sheet's items in place with the same `listing::sort_rows` rules and real file metadata as the desktop's
@@ -256,6 +330,55 @@ mod watch_tests {
         assert_eq!(sheet.items, ["e"]);
         assert!(sheet.watch.is_some());
         Ok(())
+    }
+
+    #[test]
+    fn an_unavailable_folder_is_read_less_and_less_often() {
+        let start = Instant::now();
+        let mut sheet = Sheet::new("mirror");
+        sheet.folder = Some(PathBuf::from(r"G:\gone"));
+        let mut pauses = vec![];
+        for _ in 0..8 {
+            apply(&mut sheet, None, None, start);
+            pauses.push(sheet.mirror.retry.map_or(999, |r| r.1.as_secs()));
+        }
+        assert_eq!(pauses, [0, 4, 8, 16, 32, 60, 60, 60]);
+        assert!(!wants_read(&sheet, start + Duration::from_secs(59)));
+        assert!(wants_read(&sheet, start + Duration::from_secs(60)));
+        assert!(folders_to_read(std::iter::once(&sheet), Some(start)).is_empty());
+        assert_eq!(folders_to_read(std::iter::once(&sheet), None), [PathBuf::from(r"G:\gone")], "asked for by name");
+        apply(&mut sheet, Some(&[("sub".into(), true), ("a".into(), false)]), None, start);
+        assert!(wants_read(&sheet, start) && sheet.mirror.dirs.contains("sub") && !sheet.mirror.dirs.contains("a"));
+    }
+
+    #[test]
+    fn two_sheets_of_one_folder_read_it_once() {
+        let mut sheet = Sheet::new("mirror");
+        sheet.folder = Some(PathBuf::from(r"G:\same"));
+        let other = { let mut s = Sheet::new("again"); s.folder = sheet.folder.clone(); s };
+        assert_eq!(folders_to_read([&sheet, &other].into_iter(), Some(Instant::now())), [PathBuf::from(r"G:\same")]);
+    }
+
+    #[test]
+    fn a_folder_that_hangs_is_read_by_one_worker_and_the_desktop_goes_on() {
+        static AT: Reading = Mutex::new(Vec::new());
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let (ended, end) = std::sync::mpsc::channel();
+        let folder = PathBuf::from(r"G:\hangs");
+        let started = behind(&AT, folder.clone(), false, move |_| {
+            let released = held.recv_timeout(Duration::from_secs(5)).is_ok();
+            ended.send(released).ok();
+        });
+        assert!(started && end.try_recv().is_err(), "the caller does not wait for the folder");
+        assert!(!behind(&AT, folder.clone(), false, |_| panic!("a second worker for one folder")));
+        assert!(!behind(&AT, folder.clone(), true, |_| panic!("a second worker for one folder")));
+        release.send(()).ok();
+        release.send(()).ok();
+        for pass in ["the first reading", "once more, as asked"] {
+            assert_eq!(end.recv_timeout(Duration::from_secs(10)), Ok(true), "{pass}");
+        }
+        let until = Instant::now() + Duration::from_secs(10);
+        while !behind(&AT, folder.clone(), false, |_| {}) { assert!(Instant::now() < until, "never free again"); std::thread::yield_now(); }
     }
 
     #[test]

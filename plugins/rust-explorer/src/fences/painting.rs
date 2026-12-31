@@ -150,7 +150,8 @@ pub(crate) unsafe fn paint(h: HWND, i: usize) {
                 let found = SHGetFileInfoW(w(&key).as_ptr(), 0, &mut fi, size_of::<SHFILEINFOW>() as u32, SHGFI_SYSICONINDEX | SHGFI_SMALLICON) != 0;
                 (found && fi.iIcon >= 0).then_some(fi.iIcon)
             },
-            || crate::general_icon(name, path.extension().is_none()));
+            // the worker that read a mirrored folder saw which names are folders
+            || crate::general_icon(name, if sh.folder.is_some() { sh.mirror.dirs.contains(name) } else { path.extension().is_none() }));
         let (ix, iy, ipx) = if big { let px = sc(sh.px()); (x + (cw - px) / 2, y + sc(4), px) } else { (x + sc(3), y + (sc(ROW) - sc(16)) / 2, sc(16)) };
         if idx >= 0 {
             // Draw the cached high-DPI GpBitmap directly. The old HICON round-trip (GpBitmap -> GDI HICON -> GpBitmap

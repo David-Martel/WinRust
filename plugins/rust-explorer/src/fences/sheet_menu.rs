@@ -118,6 +118,7 @@ pub(crate) unsafe fn bg_menu(h: HWND, i: usize, at: POINT) {
                     if let Some(s) = f.sheets.get_mut(f.active) {
                         if s.folder.take().is_some() {
                             s.watch = None;
+                            s.mirror = Default::default();
                             s.items.clear();
                             s.title = default_sheet_title(position); // freshly initialized blank storage sheet name
                             f.sel.borrow_mut().clear();
@@ -141,21 +142,22 @@ pub(crate) unsafe fn bg_menu(h: HWND, i: usize, at: POINT) {
     }
     if want_map {
         if let Some(folder) = winrust_picker::choose_folder(GetParent(h), None, None) {
-            let names = folder_names(&folder).unwrap_or_default();
             let title = folder_sheet_title(&folder);
-            trace(&format!("fence{i} map folder {folder:?}: {} entries, title={title:?}", names.len()));
+            trace(&format!("fence{i} map folder {folder:?}, title={title:?}"));
             if let Ok(mut f) = FENCES.lock() {
                 if let Some(f) = f.get_mut(i) {
                     if let Some(s) = f.sheets.get_mut(f.active) {
                         s.folder = Some(folder);
                         s.watch = None;
-                        s.items = names;
+                        s.mirror = Default::default();
+                        s.items.clear();
                         if let Some(title) = title { s.title = title; }
                         f.sel.borrow_mut().clear();
                         changed = true;
                     }
                 }
             }
+            refresh_folder_sheets(); // its names come from a worker
         }
     }
     if want_rename {

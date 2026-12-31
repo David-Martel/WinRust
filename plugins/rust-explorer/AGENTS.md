@@ -28,12 +28,12 @@ The stock image assertion assumes no custom shortcut icon override.
 | `desk_arrow.rs` | Shortcut arrow overlay (`imageres.dll` icon 163 / Windows `Shell Icons` value 29), visibility toggle (`no-shortcut-arrows`), and cross-window live broadcast (#3778, #3949). |
 | `desk_icons.rs` | High-DPI desktop shell icon extraction (SHIL_LARGE / EXTRALARGE / JUMBO with GDI+ bicubic scaling) and translucent drag ghost bitmaps. |
 | `desk_metrics.rs` | Desktop icon metrics: the icon size, the grid cell and the label font, in DIP. |
-| `desktop/` | the desktop: icon options and its background menu. |
+| `desktop/` | the desktop: icon options and its background menu. `watch.rs` follows the desktop folders (#286) and arms a broken watch again, with a growing pause. |
 | `details/` | the details pane on the right of the list (`mod.rs`, `snapshot.rs`, `layout.rs`, `paint.rs`, `window.rs`). A share or slow drive is not asked for a date or an icon. |
 | `edits.rs` | the subclassed edit boxes. |
 | `exact.rs` | std::fs for files whose name an ordinary path cannot say (`foo.`, `nul`): file jobs use it as `fs`; a row's file is `row_path`, never `dir.join(name)`. |
 | `explorer_pins.rs` | Windows Explorer's pinned Quick access folders, read from its `.automaticDestinations-ms` Jump List (`DestList` stream) so a first run can import them (#1109). |
-| [`fences/`](src/fences/mod.rs) | Desktop fences, mirrored folders, painting, menus and OLE drops. The watchdog logs up to three missed probes. Keep hang diagnostics outside the affected process to avoid freezing the desktop during icon loads. Painting keeps failed icon look-ups for a while (`icons.rs`) and draws items on a share or slow drive by name. |
+| [`fences/`](src/fences/mod.rs) | Desktop fences, mirrored folders, painting, menus and OLE drops. The watchdog logs up to three missed probes. Keep hang diagnostics outside the affected process to avoid freezing the desktop during icon loads. Painting keeps failed icon look-ups for a while (`icons.rs`) and draws items on a share or slow drive by name. Mirrored folders are read by one worker a folder, never on the desktop's thread, and less often while unavailable (`mirror.rs`); an item leaves its fence only when its desktop folder was listed without it (`prune.rs`). |
 | `finding/` | search, folder sizes, network drives and the pane's "Recent files" (`mod.rs`, `gone.rs`, `indexed.rs` = answers of the rust-search service, on workers, `net.rs`, `lan.rs` = the computers of the Network page, `recent.rs`, `scope.rs`, `local.rs`, `sizes.rs`). |
 | `folders.rs` | what is remembered about each folder: its sort order, its view (a folder without one takes that of the nearest folder above) and how often it is opened (`folders.txt`). |
 | `goto/` | Goto context submenu: hot-reloaded `goto.txt` bookmarks, quick access, drives, and copy/move to favorite folders (`mod.rs`, `config.rs`, `action.rs`). |
