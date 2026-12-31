@@ -11,6 +11,8 @@ pub struct Sources {
     pub sys: System,
     /// What they use, by PID.
     pub(super) usage: HashMap<u32, sys::Usage>,
+    /// Asks the kernel for it.
+    pub(super) reader: sys::UsageReader,
     /// Bytes each of them read and wrote since the last reading.
     pub(super) moved: HashMap<u32, u64>,
     /// The processes that started before the last reading.
@@ -44,7 +46,7 @@ pub fn gather(src: &Mutex<Sources>) -> Gathered {
     let dt = real.min(5.0);
     s.prev = Instant::now();
     s.sys.refresh_memory();
-    let mut usage = sys::process_usage();
+    let mut usage = s.reader.read();
     if usage.is_empty() {
         usage.clone_from(&s.usage); // no answer: nothing has changed
     }
