@@ -151,7 +151,8 @@ mod tests {
         out
     }
 
-    // A laptop on a dock went from 94 % to 0 in 26 hours, green all the way and without a word.
+    // On a docked laptop Windows' reading fell from 94 % to 0 within 26 hours, green all the way and without a word. Whether
+    // the charge or only the gauge was gone, the user has to hear of it.
     #[test]
     fn a_battery_that_runs_down_on_the_charger_is_told_once() {
         assert_eq!(losses(&(0..=94).rev().collect::<Vec<_>>()), [84]);
