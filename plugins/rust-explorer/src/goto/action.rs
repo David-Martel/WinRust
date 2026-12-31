@@ -14,8 +14,8 @@ use windows_sys::Win32::{
     },
 };
 use winrust_common::{location::{self, Volume}, tf};
-use crate::{AfterTransfer, ComGuard, ST, desk, go, load, open_path, pins, reach, start_transfer, tab_open, tab_select, w, warn, wm};
-use super::{GotoAction, GotoEntry, config::{GotoItem, ItemKind, append_bookmark, open_config_file}};
+use crate::{AfterTransfer, ComGuard, ST, ask_then, desk, go, load, open_path, pins, reach, start_transfer, tab_open, tab_select, w, warn, wm};
+use super::{GotoAction, GotoEntry, config::{GotoItem, ItemKind, append_bookmark, open_config_file, unmarked}};
 
 /// Resolves forward slashes, `.`, and `..` segments via Win32 `GetFullPathNameW` (works on non-existent paths too).
 pub(super) fn normalize_path(path: &Path) -> PathBuf {
@@ -50,14 +50,14 @@ pub fn execute(h: HWND, id: u32, entries: &[GotoEntry], selection: &[PathBuf]) -
 
 /// How a Goto entry is opened. `Behind`: on a share or slow drive, where the window thread must not ask first.
 #[derive(Debug, PartialEq)]
-enum Opens { Missing, Folder, FolderBehind, Run, RunBehind, AskBehind }
+enum Opens { Missing, Folder, FolderBehind, Run, AskBehind }
 
-fn opens(kind: ItemKind, volume: Volume, is_dir: impl FnOnce() -> bool) -> Opens {
+/// `closed`: the target ends in a separator, which says "folder" where the volume is not asked.
+fn opens(kind: ItemKind, volume: Volume, closed: bool, is_dir: impl FnOnce() -> bool) -> Opens {
     match (kind, volume.slow()) {
-        (ItemKind::Folder, true) => Opens::FolderBehind,
+        (ItemKind::Folder, true) if closed => Opens::FolderBehind,
+        (_, true) => Opens::AskBehind, // every other kind there rests on the name alone
         (ItemKind::Folder, false) => if is_dir() { Opens::Folder } else { Opens::Missing },
-        (ItemKind::File, true) => Opens::AskBehind, // by its name only: it may be a dotted folder
-        (_, true) => Opens::RunBehind,
         (_, false) => Opens::Run,
     }
 }
@@ -70,20 +70,17 @@ fn not_found(h: HWND, target: &str) {
 fn open_item(h: HWND, item: &GotoItem) {
     let path: PathBuf = Path::new(&item.target).components().collect(); // without a closing slash
     let new_tab = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
-    let way = opens(item.kind, location::of(&path), || path.is_dir());
+    let way = opens(item.kind, location::of(&path), item.target.ends_with(['\\', '/']), || path.is_dir());
     match way {
         Opens::Missing => not_found(h, &item.target),
         Opens::Folder | Opens::FolderBehind => open_folder(h, path, way, new_tab),
         Opens::Run => launch(h, item, &path, 0),
-        Opens::RunBehind => run_behind(h, item.clone(), path),
         Opens::AskBehind => {
-            let (hw, item, asked) = (h as isize, item.clone(), path.clone());
-            reach::check(&asked, |p| p.is_dir(), move |there| {
-                let _ = wm::THEN.post(hw, Box::new(move |h| match there {
-                    Some(true) => open_folder(h, path, Opens::FolderBehind, new_tab),
-                    Some(false) => run_behind(h, item, path),
-                    None => warn(h, &reach::marked(&item.target, Some(reach::Reach::No))),
-                }));
+            let item = item.clone();
+            // a navigation of its own: nothing happens if the user has gone elsewhere when the answer comes. What is not a
+            // file is opened as a folder, which asks a share for a login or says that it cannot be read
+            ask_then(h, path, wm::NETWORK_NAV.bump(), |p| p.is_file(), move |h, path, file| {
+                if file { run_behind(h, item, path) } else { open_folder(h, path, Opens::FolderBehind, new_tab) }
             });
         }
     }
@@ -118,7 +115,7 @@ fn run_behind(h: HWND, item: GotoItem, path: PathBuf) {
 fn launch(h: HWND, item: &GotoItem, path: &Path, mask: u32) {
     let verb = if item.admin { "runas" } else { "open" };
     let cwd = path.parent().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-    let (v, f, a, d) = (w(verb), w(&item.target), w(&item.args), w(&cwd));
+    let (v, f, a, d) = (w(verb), w(unmarked(&item.target)), w(&item.args), w(&cwd));
     unsafe {
         let mut sei: SHELLEXECUTEINFOW = std::mem::zeroed();
         sei.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
@@ -176,12 +173,12 @@ mod tests {
     fn an_entry_on_a_share_or_cloud_drive_is_not_asked_before_it_is_opened() {
         for volume in [Volume::Program, Volume::Network] {
             let never = || -> bool { panic!("asked on the window thread") };
-            assert_eq!(opens(ItemKind::Folder, volume, never), Opens::FolderBehind);
-            assert_eq!(opens(ItemKind::File, volume, never), Opens::AskBehind);
-            assert_eq!(opens(ItemKind::App, volume, never), Opens::RunBehind);
+            assert_eq!(opens(ItemKind::Folder, volume, true, never), Opens::FolderBehind);
+            // `\\nas\share\LICENSE` reads as a folder and was gone to as one: every guess is asked on a worker
+            for kind in [ItemKind::Folder, ItemKind::File, ItemKind::App] { assert_eq!(opens(kind, volume, false, never), Opens::AskBehind); }
         }
-        assert_eq!(opens(ItemKind::Folder, Volume::Local, || false), Opens::Missing);
-        assert_eq!(opens(ItemKind::Folder, Volume::Local, || true), Opens::Folder);
-        assert_eq!(opens(ItemKind::App, Volume::Local, || false), Opens::Run);
+        assert_eq!(opens(ItemKind::Folder, Volume::Local, false, || false), Opens::Missing);
+        assert_eq!(opens(ItemKind::Folder, Volume::Local, false, || true), Opens::Folder);
+        assert_eq!(opens(ItemKind::App, Volume::Local, false, || false), Opens::Run);
     }
 }

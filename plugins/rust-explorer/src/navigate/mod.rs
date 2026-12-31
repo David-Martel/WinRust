@@ -19,6 +19,7 @@ pub(super) fn nav(h: HWND, back: bool) {
 
 mod asked;
 use asked::{is_plain_file, names_file, open_after_asking};
+pub(crate) use asked::ask_then;
 mod scrolls;
 pub(super) use scrolls::{remember_scroll, restore as restore_scroll};
 

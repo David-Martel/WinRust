@@ -232,7 +232,7 @@ pub fn is_goto_id(id: u32) -> bool { (MENU_GOTO_BASE..=MENU_GOTO_MAX).contains(&
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::config::{append_bookmark_to_text, parse_config};
+    use super::config::{append_bookmark_to_text, parse_config, unmarked};
 
     /// "Add folder" on `G:\Projects\v1.2` wrote no slash, and a slow drive's bookmark is judged by its name: it came back
     /// as a file and was no longer a place to copy to.
@@ -249,5 +249,23 @@ mod tests {
         let old = "v1.2 = \\\\winrust.invalid\\share\\v1.2\r\n";
         assert_eq!(offered(old), [folder.as_os_str()]);
         assert!(append_bookmark_to_text(old, &[], folder, true).is_none());
+    }
+
+    /// `LICENSE` reads as a folder by its name: a file added from a slow drive came back as one.
+    #[test]
+    fn an_added_file_without_an_extension_stays_a_file() {
+        let file = Path::new(r"\\winrust.invalid\share\LICENSE");
+        let text = append_bookmark_to_text("", &[], file, false).unwrap();
+        let item = &parse_config(&text).items[0];
+        assert_eq!((item.kind, item.label.as_str()), (ItemKind::File, "LICENSE"), "{text}");
+        assert!(append_bookmark_to_text(&text, &[], file, false).is_none(), "added twice");
+        assert_eq!(Path::new(unmarked(&item.target)).as_os_str(), file.as_os_str());
+        // an older build asks the disk, and Windows drops the closing dot
+        let here = std::env::temp_dir().join(format!("winrust-goto-{}", std::process::id()));
+        std::fs::create_dir_all(&here).unwrap();
+        std::fs::write(here.join("LICENSE"), "").unwrap();
+        let text = append_bookmark_to_text("", &[], &here.join("LICENSE"), false).unwrap();
+        assert!(Path::new(&parse_config(&text).items[0].target).is_file(), "{text}");
+        let _ = std::fs::remove_dir_all(&here);
     }
 }
