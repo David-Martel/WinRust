@@ -45,8 +45,8 @@ pub(crate) fn load_saved(drive: char) -> Option<(Index, i64)> {
     load_saved_from_bytes(io_prio::read_snapshot(&index_path(drive)?).ok()?)
 }
 
-pub(crate) fn save(drive: char, sh: &Mutex<Shared>) {
-    save_drive(drive, sh, REFS_SAVE_STEP);
+pub(crate) fn save(drive: char, sh: &Mutex<Shared>) -> usize {
+    save_drive(drive, sh, REFS_SAVE_STEP)
 }
 
 /// Initializes a ReFS drive for `--serve`: loads a saved snapshot immediately (and schedules an
@@ -68,8 +68,7 @@ pub(crate) fn start_service(drive: char) -> Result<(Arc<Mutex<Shared>>, bool, us
     thread::spawn(move || maintain(drive, bg, watch, loaded));
     let saver = sh.clone();
     thread::spawn(move || loop {
-        save(drive, &saver);
-        thread::sleep(SAVE_EVERY);
+        thread::sleep(save_pause(save(drive, &saver)));
     });
     Ok((sh, loaded, count))
 }

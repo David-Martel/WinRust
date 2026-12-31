@@ -241,37 +241,39 @@ fn good_to_start(jid: u64, usn: i64, j: &USN_JOURNAL_DATA_V0) -> bool {
 
 /// Only the periodic writer calls this. The position is noted while it and the names are consistent, so journal events
 /// that come during the write count towards the next snapshot. A failed write leaves `saved` at None: tried again.
-pub(crate) fn save_with_step(sh: &Mutex<Shared>, step: i64, persist: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<()> {
+/// Returns the bytes written, 0 when no snapshot was due.
+pub(crate) fn save_with_step(sh: &Mutex<Shared>, step: i64, persist: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<usize> {
     let mut bytes = Vec::new();
     {
         let mut g = lock(sh);
         if g.idx.lost || g.saved.is_some_and(|at| g.usn - at < step) {
-            return Ok(());
+            return Ok(0);
         }
         // Reserve exactly one snapshot, transiently. A failed allocation leaves `saved` as it was.
         bytes.try_reserve_exact(g.idx.snapshot_len()).map_err(io::Error::other)?;
         g.idx.write_to(&mut bytes, g.jid, g.usn)?;
         g.saved = Some(g.usn);
     }
-    persist(&bytes).inspect_err(|_| lock(sh).saved = None)
+    persist(&bytes).inspect_err(|_| lock(sh).saved = None).map(|()| bytes.len())
 }
 
 #[cfg(test)]
-pub(crate) fn save_with(sh: &Mutex<Shared>, persist: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<()> {
+pub(crate) fn save_with(sh: &Mutex<Shared>, persist: impl FnOnce(&[u8]) -> io::Result<()>) -> io::Result<usize> {
     save_with_step(sh, SAVE_STEP, persist)
 }
 
-/// Queries and journal updates can run while the filesystem writes and renames the snapshot.
-pub(crate) fn save_drive(drive: char, sh: &Mutex<Shared>, step: i64) {
-    let Some(path) = index_path(drive) else { return };
+/// Queries and journal updates can run while the filesystem writes and renames the snapshot. Returns the bytes written.
+pub(crate) fn save_drive(drive: char, sh: &Mutex<Shared>, step: i64) -> usize {
+    let Some(path) = index_path(drive) else { return 0 };
     let r = save_with_step(sh, step, |bytes| io_prio::write_snapshot_atomic(&path, bytes));
-    if let Err(e) = r {
+    r.unwrap_or_else(|e| {
         eprintln!("{}", winrust_common::tf!("не удалось сохранить индекс в {}: {e}", "cannot save index to {}: {e}", ar: "تعذر حفظ الفهرس في {}: {e}", zh: "无法将索引保存到 {}：{e}", ja: "索引を {} に保存できません：{e}", pt: "Não foi possível salvar o índice em {}: {e}", cs: "Index nelze uložit do {}: {e}", de: "Index kann nicht unter {} gespeichert werden: {e}", fr: "Impossible d’enregistrer l’index dans {} : {e}", tr: "Dizin {} konumuna kaydedilemedi: {e}", ko: "{}에 색인을 저장할 수 없습니다: {e}", tw: "無法將索引儲存至 {}：{e}", uk: "не вдалося зберегти індекс до {}: {e}", es: "no se puede guardar el índice en {}: {e}", pl: "nie można zapisać indeksu w {}: {e}", path.display()));
-    }
+        0
+    })
 }
 
-pub(crate) fn save(drive: char, sh: &Mutex<Shared>) {
-    save_drive(drive, sh, SAVE_STEP);
+pub(crate) fn save(drive: char, sh: &Mutex<Shared>) -> usize {
+    save_drive(drive, sh, SAVE_STEP)
 }
 
 pub(crate) const SAVE_EVERY: Duration = Duration::from_secs(600); // how often the writer looks whether a snapshot is due
@@ -279,6 +281,14 @@ pub(crate) const SAVE_EVERY: Duration = Duration::from_secs(600); // how often t
 /// replays that much in a moment. Half of Windows' default journal of 32 MB: further back, the snapshot's position could
 /// already be overwritten, and the start would have to scan the drive.
 pub(crate) const SAVE_STEP: i64 = 16 << 20;
+/// Bytes a second the snapshots may cost on average: 80 MB every `SAVE_EVERY`. The index of a drive with 14 million names is
+/// 530 MB; written every ten minutes on a busy drive that wears an SSD by 76 GB a day.
+const SAVE_RATE: u64 = (80 << 20) / 600;
+
+/// How long the writer rests after a snapshot of so many bytes. A snapshot the journal has run past is still good to start with.
+pub(crate) fn save_pause(written: usize) -> Duration {
+    SAVE_EVERY.max(Duration::from_secs(written as u64 / SAVE_RATE))
+}
 
 #[cfg(test)]
 #[test]
@@ -288,4 +298,20 @@ fn a_snapshot_the_journal_has_run_past_answers_until_the_drive_is_scanned() {
     assert!(good_to_start(7, 99, &j));
     assert!(!good_to_start(7, 0, &j), "the changes that are lost would go unnoticed");
     assert!(!good_to_start(7, 901, &j) && !good_to_start(8, 500, &j), "another journal, maybe another disk");
+}
+
+// Protects SSDs: without a limit the largest indexes, whose drives also change the most, are written the most often.
+#[cfg(test)]
+#[test]
+fn a_large_index_is_written_less_often() {
+    assert_eq!([0, 1 << 20, 80 << 20].map(save_pause), [SAVE_EVERY; 3], "as before up to the usual size");
+    let day = |len: usize| 86_400 / save_pause(len).as_secs() * len as u64;
+    for len in [80 << 20, 530 << 20, 4 << 30] { assert!(day(len) <= 12 << 30, "{len}: {} bytes a day", day(len)); }
+    let mut idx = Index::new();
+    idx.insert(6, 5, "a");
+    let sh = Mutex::new(Shared { idx, jid: 1, usn: 2, saved: None });
+    let mut len = 0;
+    assert_eq!(save_with(&sh, |b| { len = b.len(); Ok(()) }).unwrap(), len);
+    assert!(len > 0);
+    assert_eq!(save_with(&sh, |_| panic!("not due")).unwrap(), 0);
 }
