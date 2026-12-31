@@ -121,7 +121,7 @@ function Invoke-WinRustPackage($Package, $Expected, $Minimum, $State, $Job) {
         $env:RUST_TEST_THREADS = $env:NEXTEST_TEST_THREADS = '2'
         Import-Module CargoTools -MinimumVersion 0.9.2
         $null = Test-BuildEnvironment -Detailed 6>&1
-        & "$PSScriptRoot/enter-fleet.ps1" -Jobs 2
+        & "$PSScriptRoot/enter-fleet.ps1" -Jobs 2 -HostCargoHome
         $target = "$State/target"
         $env:CARGO_TARGET_DIR = $target
         $common = @('--locked','--offline','-p',$Package,'-j','2','--target-dir',$target)

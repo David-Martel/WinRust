@@ -7,6 +7,7 @@ use super::*;
 use super::local::{Listed, scan_dir, scan_entries, walkable, wide_path};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, atomic::{AtomicU32, AtomicU64, Ordering::{AcqRel, Acquire}}};
+use winrust_common::location::{self, Volume};
 
 // Navigating or closing an Explorer test window cancels all walks in this process.
 // Serialize those tests with the live NTFS tests, which also share a volume journal.
@@ -135,7 +136,8 @@ pub(crate) fn folder_sizes(h: HWND, dir: PathBuf, items: Vec<(String, u64)>, max
     if items.is_empty() || !can_calc_folder_sizes(&dir) { return; }
     // Recheck the actual queued directory and strategy, even if the view or setting changed.
     let index_only = !allow_walk(&dir, max_dirs.is_some());
-    if smart::enabled() {
+    // the smart walker reads an NTFS journal of a disk here: a share or a cloud drive takes the plain, cancellable walk
+    if smart::enabled() && !location::of(&dir).slow() {
         if index_only { return; }
         return smart::schedule(h, dir, items, max_dirs);
     }
@@ -265,8 +267,14 @@ fn post_size(era: u32, hw: usize, name: &str, time: u64, bytes: u64) {
 }
 
 fn allow_walk(dir: &Path, automatic: bool) -> bool {
-    !automatic || !is_drive_root(dir)
+    walk_allowed(location::of(dir), is_drive_root(dir), automatic)
 }
+
+/// An automatic walk leaves out whole drives, shares and cloud drives: only the user's own request walks those.
+fn walk_allowed(volume: Volume, drive_root: bool, automatic: bool) -> bool { !automatic || !(drive_root || volume.slow()) }
+
+/// Whether a disk may be walked without the user asking: a fixed one (`drive_type` 3) that no program or server answers for.
+pub(crate) fn walks_unasked(drive_type: u32, volume: Volume) -> bool { drive_type == 3 && !volume.slow() }
 
 fn lookup_size(path: &std::path::Path) -> Option<u64> {
     let results = crate::everything::query(&format!("folder:wfn:\"{}\"", path.to_str()?), 1, true, 1)?;
@@ -292,6 +300,20 @@ mod index_tests {
             assert!(allow_walk(dir, false));
             assert!(allow_walk(&dir.join("child"), true));
         }
+    }
+
+    #[test]
+    fn a_share_or_a_cloud_drive_is_walked_only_on_request() {
+        let share = Path::new(r"\\nas\films\folder");
+        assert!(!allow_walk(share, true));
+        assert!(allow_walk(share, false), "the user's own request");
+        for volume in [Volume::Program, Volume::Network] {
+            assert!(!walk_allowed(volume, false, true), "{volume:?}");
+            assert!(walk_allowed(volume, false, false), "{volume:?}");
+            assert!(!walks_unasked(3, volume), "{volume:?}");
+        }
+        assert!(walk_allowed(Volume::Local, false, true));
+        assert!(walks_unasked(3, Volume::Local) && !walks_unasked(2, Volume::Local) && !walks_unasked(4, Volume::Network));
     }
 
     #[test]

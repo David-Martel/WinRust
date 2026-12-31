@@ -15,7 +15,8 @@ $toml = [regex]::Replace($toml, '(?m)^version = "[^"]*"', "version = `"$($Versio
 [IO.File]::WriteAllText("$root\Cargo.toml", $toml)
 cargo update --workspace --offline; if ($LASTEXITCODE) { throw 'Cargo.lock update failed' } # the build is --locked
 & "$PSScriptRoot\build-all.ps1"
-cargo build --release -p winrust-sign; if ($LASTEXITCODE) { throw 'winrust-sign build failed' }
+. "$PSScriptRoot\build-env.ps1"
+Invoke-WinRustCargo @('build', '--release', '-p', 'winrust-sign', '--target-dir', "$root\target"); if ($LASTEXITCODE) { throw 'winrust-sign build failed' }
 # signed before anything is pushed or tagged: a missing key must not leave a half-made release
 $dir = Join-Path $env:TEMP "winrust-release-$Version"
 if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }

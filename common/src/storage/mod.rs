@@ -9,6 +9,7 @@ pub use parse::{
 pub use temperature::disk_temperature;
 
 use parse::{MAX_EXTENTS, u32_at};
+use crate::location::{self, Volume};
 use std::{mem::size_of, path::{Component, Path, Prefix}, ptr, sync::Mutex};
 use windows_sys::Win32::{
     Foundation::*,
@@ -79,7 +80,7 @@ pub fn volume_physical_disks(drive: char) -> Result<Vec<u32>, u32> {
     const EXTENTS_OFF: usize = std::mem::offset_of!(VOLUME_DISK_EXTENTS, Extents);
     const EXTENT_SIZE: usize = size_of::<DISK_EXTENT>();
     let (letter, _) = drive_index(drive).ok_or(ERROR_INVALID_PARAMETER)?;
-    if is_skipped_drive_type(drive_type(letter)) { return Err(ERROR_NOT_SUPPORTED); }
+    if is_skipped_drive_type(drive_type(letter)) || location::of_letter(letter).slow() { return Err(ERROR_NOT_SUPPORTED); }
     let h = open_device(&format!(r"\\.\{letter}:"))?;
     let mut cap = 8usize;
     for attempt in 0..2 {
@@ -156,12 +157,12 @@ where
     probe_vol()
 }
 
-/// Probes the physical disk(s) behind `drive`. Returns `Err(ERROR_NOT_SUPPORTED)` for network/optical/missing
+/// Probes the physical disk(s) behind `drive`. Returns `Err(ERROR_NOT_SUPPORTED)` for network/cloud/optical/missing
 /// drives (matching `volume_physical_disks`) without opening them. Falls back to querying the volume handle
 /// directly when `PhysicalDrive{N}` is unavailable (e.g. VeraCrypt / RAMDisk).
 pub fn probe_volume(drive: char) -> Result<PhysicalDiskProfile, u32> {
     let (letter, _) = drive_index(drive).ok_or(ERROR_INVALID_PARAMETER)?;
-    if is_skipped_drive_type(drive_type(letter)) { return Err(ERROR_NOT_SUPPORTED); }
+    if is_skipped_drive_type(drive_type(letter)) || location::of_letter(letter).slow() { return Err(ERROR_NOT_SUPPORTED); }
     resolve_volume_profile(
         || volume_physical_disks(letter),
         probe_physical_disk,
@@ -170,6 +171,12 @@ pub fn probe_volume(drive: char) -> Result<PhysicalDiskProfile, u32> {
             probe_handle(h.0, None)
         },
     )
+}
+
+/// The profile of a volume that is not probed: a share or a cloud drive has no disk of this PC behind it, whatever its
+/// drive type says (Google Drive answers "disk 0", an rclone mount not at all, each time it is asked).
+fn slow_profile(volume: Volume) -> Option<PhysicalDiskProfile> {
+    volume.slow().then(|| PhysicalDiskProfile { media: MediaKind::Slow, ..PhysicalDiskProfile::unknown(None) })
 }
 
 static VOLUME_CACHE: Mutex<[Option<PhysicalDiskProfile>; 26]> = Mutex::new([const { None }; 26]);
@@ -186,6 +193,7 @@ pub fn clear_cache() {
 /// without caching so a one-off failure does not stick until `clear_cache()`.
 pub fn cached_volume_profile(drive: char) -> PhysicalDiskProfile {
     let Some((letter, idx)) = drive_index(drive) else { return PhysicalDiskProfile::unknown(None) };
+    if let Some(p) = slow_profile(location::of_letter(letter)) { return p; }
     if let Some(p) = VOLUME_CACHE.lock().unwrap_or_else(|e| e.into_inner())[idx].clone() { return p; }
     match probe_volume(letter) {
         Ok(profile) => {
@@ -226,6 +234,16 @@ mod tests {
         assert_eq!(drive_letter_for_path(Path::new(r"\\?\UNC\server\share\file")), None);
         assert_eq!(drive_letter_for_path(Path::new(r"\\.\PhysicalDrive0")), None);
         assert_eq!(drive_letter_for_path(Path::new(r"relative\path")), None);
+    }
+
+    #[test]
+    fn a_share_or_a_cloud_drive_has_a_class_of_its_own_and_no_disk() {
+        for volume in [Volume::Program, Volume::Network] {
+            let p = slow_profile(volume).expect("not probed");
+            assert_eq!((p.media, p.disk_number), (MediaKind::Slow, None), "{volume:?}");
+            assert_eq!(p.recommended_workers(32), 2);
+        }
+        assert!(slow_profile(Volume::Local).is_none() && slow_profile(Volume::None).is_none());
     }
 
     #[test]

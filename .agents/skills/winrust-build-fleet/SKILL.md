@@ -44,13 +44,13 @@ Omit `-Jobs` on shared or memory-constrained hosts. [enter-fleet.ps1](../../../s
 
 | Goal | Command |
 |---|---|
-| Strict clippy + tests (both locked roots) | `pwsh -NoProfile -File scripts/check.ps1` |
+| Strict clippy + tests (both locked roots) | `pwsh -NoProfile -File build.ps1 check` |
 | Offload a trusted committed package to an eligible Windows worker | `pwsh -NoProfile -File scripts/check.ps1 -Fleet -p <pkg>` after [local configuration](../../../docs/agents/build-and-test.md#offload-one-package-from-a-trusted-windows-checkout). Defer if all are busy. |
-| One workspace package | `pwsh -NoProfile -File scripts/check.ps1 -p <pkg>` |
+| One workspace package | `pwsh -NoProfile -File build.ps1 check -p <pkg>` |
 | Shared lockfile parity (`sha2`, `zip`) | `pwsh -NoProfile -File scripts/check.ps1 -DependenciesOnly` |
-| Plugins into `payload/` | `pwsh -NoProfile -File scripts/build-plugins.ps1` |
-| Full installer (`plugin-launcher.exe`) | `pwsh -NoProfile -File scripts/build-all.ps1` |
-| Standalone package feature check | `cargo check --locked -p <pkg> --all-targets` |
+| Plugins into `payload/` | `pwsh -NoProfile -File build.ps1 plugins` |
+| Full installer (`plugin-launcher.exe`) | `pwsh -NoProfile -File build.ps1` |
+| Standalone package feature check | `pwsh -NoProfile -File build.ps1 cargo check --locked -p <pkg> --all-targets` |
 
 `vendor/rust-glass` is excluded from the workspace and has no tracked standalone `Cargo.lock`; run `cargo test` inside that directory only when modifying it.
 

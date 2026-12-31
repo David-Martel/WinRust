@@ -8,16 +8,19 @@ use windows_sys::Win32::{
     Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives},
     UI::{HiDpi::GetDpiForSystem, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
 };
-use winrust_common::mft::*;
+use winrust_common::{location::{Volume, of_letter}, mft::*};
 use winrust_common::{t, tf};
 
 const WM_DONE: u32 = WM_APP + 1; // lparam = Box<Result<(Tree, Vec<ScanIssue>), String>>, wparam = the scan it answers
 const DRIVE_FIXED: u32 = 3;
 
+/// The disks that Tab steps through: each is read as soon as it is shown. A cloud drive is read only when named (`wiztree G:`).
 pub(crate) fn fixed_drives() -> Vec<char> {
     let mask = unsafe { GetLogicalDrives() };
-    ('A'..='Z').filter(|c| mask & (1 << (*c as u8 - b'A')) != 0 && unsafe { GetDriveTypeW(wide(&format!("{c}:\\")).as_ptr()) } == DRIVE_FIXED).collect()
+    ('A'..='Z').filter(|c| mask & (1 << (*c as u8 - b'A')) != 0 && in_cycle(unsafe { GetDriveTypeW(wide(&format!("{c}:\\")).as_ptr()) }, of_letter(*c))).collect()
 }
+
+pub(crate) fn in_cycle(drive_type: u32, volume: Volume) -> bool { drive_type == DRIVE_FIXED && !volume.slow() }
 
 pub(crate) fn issue_status(issues: &[ScanIssue]) -> String {
     match issues {

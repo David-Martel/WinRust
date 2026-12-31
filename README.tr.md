@@ -484,7 +484,7 @@ Proje tek bir Cargo çalışma alanında bulunur. Tek bir `Cargo.lock` vardır v
 Windows x64, MSVC araç zinciri ve Rust’ın kararlı sürümü (1.95 veya üzeri) gerekir. Açık bir kurulum programı varsa önce kapatın.
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
+powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
 Tüm eklentileri içeren `target\release\plugin-launcher.exe` oluşturulur. Testler için `cargo test --workspace` ve `plugins\rust-search` dizininde `cargo test` çalıştırın. CI her gönderimde x64 ve ARM64 için aynı işlemleri yapar (`.github/workflows/build.yml`).

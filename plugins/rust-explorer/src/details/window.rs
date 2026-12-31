@@ -257,6 +257,18 @@ mod tests {
     }
 
     #[test]
+    fn the_size_of_a_picture_that_is_not_here_is_not_read_from_it() {
+        let dir = crate::finding::fixtures::dir("details");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ico = dir.join("a.ico");
+        std::fs::write(&ico, [0u8, 0, 1, 0, 1, 0, 32, 32, 0, 0, 1, 0, 32, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(picture_dims(&ico), Some((32, 32)), "positive control");
+        crate::finding::fixtures::mark_away(&ico); // OFFLINE alone, which the pane once read
+        assert_eq!(picture_dims(&ico), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn icon_resolution_is_the_largest_entry() {
         // ICONDIR (type 1, 2 entries): 16x16, then 0x0 stored for 256x256
         let mut d = vec![0u8, 0, 1, 0, 2, 0];

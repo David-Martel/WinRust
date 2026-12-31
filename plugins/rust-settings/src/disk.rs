@@ -24,7 +24,7 @@ fn format_disk(model: Option<String>, bus: Option<i32>, media: MediaKind) -> Opt
     let ssd = match media {
         MediaKind::Nvme | MediaKind::Ssd => Some(true),
         MediaKind::Hdd => Some(false),
-        MediaKind::UnknownConservative => None,
+        MediaKind::UnknownConservative | MediaKind::Slow => None,
     };
     let usb = bus == Some(BUS_USB);
     let kind = match (usb, ssd) {

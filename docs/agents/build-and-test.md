@@ -5,10 +5,30 @@ From the checkout root in PowerShell, the last command exercises an in-memory se
 
 ```powershell
 rustup show active-toolchain
-./scripts/build-all.ps1
-./scripts/check.ps1
-cargo test --locked --manifest-path plugins/rust-search/Cargo.toml --profile bench --bin rs tests::bench_exclusions_over_1_5m_names_six_folders_deep -- --exact --ignored --nocapture
+./build.ps1
+./build.ps1 check
+./build.ps1 cargo test --locked --manifest-path plugins/rust-search/Cargo.toml --profile bench --bin rs tests::bench_exclusions_over_1_5m_names_six_folders_deep '--' --exact --ignored --nocapture
 ```
+
+## The build entry and the network cache
+
+[build.ps1](../../build.ps1) (or [build.sh](../../build.sh) from Git Bash) is the way to build, check and test WinRust and its tools.
+`build.ps1 cargo <arguments>` runs any cargo command the same way. Every script calls cargo through `Invoke-WinRustCargo` in
+[build-env.ps1](../../scripts/build-env.ps1). Without CargoTools, as in [CI](../../.github/workflows/build.yml), that is plain cargo.
+With CargoTools it applies the [session setup](../../scripts/enter-fleet.ps1) to that one call, so that every compile goes through the
+network sccache and finds what the other PCs built. sccache compares the compiler's arguments and the `CARGO_` variables, so:
+
+- the linker is `rust-lld` on every x64 PC, and CargoTools' own switches (`CARGO_USE_LLD` and others) are hidden from cargo;
+- the crates live in `%LOCALAPPDATA%\WinRust-build\cargo-home`, which holds no `config.toml`. A PC's own one outranks this repository:
+  on one PC it turned `profile.release` to `panic = "abort"`, which the search service must not have, and dropped the static CRT.
+
+Measured on two PCs with `cargo build -p winrust-bench` and an empty local cache: 0 of 44 crates came from the network before, 43 after
+(63 s in place of 275 s on the slower one). Keep the target folder inside the checkout: a path outside it goes into the keys of crates that
+read `OUT_DIR`. An empty variable counts as well, so a switch must be removed, not blanked.
+
+`build.ps1 cache` says whether the network cache is in use, and each run ends with the number of crates it reused from there.
+When the store does not answer, the build warns and goes on with the local cache.
+The [tests](../../scripts/build-env.Tests.ps1) (`Invoke-Pester ./scripts/build-env.Tests.ps1`) need neither CargoTools nor a store.
 
 ## Windows fleet builds
 
@@ -59,8 +79,8 @@ The [Pester checks](../../scripts/fleet-check.Tests.ps1) exercise admission and 
 
 ### Local session
 
-In a fresh `pwsh -NoProfile` with CargoTools (tested with 0.9.2), run the
-[session setup](../../scripts/enter-fleet.ps1) before the commands above. Close that shell to discard its environment.
+`build.ps1` needs none of this. To call cargo directly in a shell of your own, run the [session setup](../../scripts/enter-fleet.ps1)
+first, in a fresh `pwsh -NoProfile` with CargoTools (tested with 0.9.2). Close that shell to discard its environment.
 
 ```powershell
 ./scripts/enter-fleet.ps1 -Jobs 8
@@ -75,7 +95,7 @@ Keep credentials, cache addresses and host paths outside this repository.
 
 The session puts the rustup Cargo proxy first because [packaging](../../scripts/build-plugins.ps1) parses JSON
 and validates paths from [the payload list](../../payload.txt). It clears target directory environment overrides,
-disables incremental compilation for sccache and selects bundled LLD on enabled x64 MSVC hosts.
+disables incremental compilation for sccache and selects bundled LLD on x64 MSVC hosts.
 Packaging passes each workspace's own `target` directory explicitly. That keeps a Cargo home
 `build.target-dir` setting from sending the installer and plugins into a shared output directory.
 To check this on a redirected host, compare `cargo metadata --locked --no-deps --format-version 1`
@@ -126,8 +146,8 @@ checks both sides without launching the configured commands. See the
 ## The check that decides if a change is good
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File scripts\check.ps1            # clippy (warnings are errors) + tests, both Cargo projects
-powershell -ExecutionPolicy Bypass -File scripts\check.ps1 -p topbar  # one workspace package
+powershell -ExecutionPolicy Bypass -File build.ps1 check            # clippy (warnings are errors) + tests, both Cargo projects
+powershell -ExecutionPolicy Bypass -File build.ps1 check -p topbar  # one workspace package
 ```
 
 It covers the workspace and `plugins/rust-search`. If `payload\` has no exes it builds the plugins first, because
@@ -143,9 +163,9 @@ check stops with `Are you sure you have RC.EXE in your $PATH or ${RC_$TARGET} or
 
 | Goal | Command |
 |---|---|
-| Everything (plugins, then `payload\`, then the installer) | `powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1` |
-| Only the plugins | `scripts\build-plugins.ps1` |
-| Only the installer (needs a filled `payload\`) | `cargo build --release -p plugin-launcher` |
+| Everything (plugins, then `payload\`, then the installer) | `powershell -ExecutionPolicy Bypass -File build.ps1` |
+| Only the plugins | `build.ps1 plugins` |
+| Only the installer (needs a filled `payload\`) | `build.ps1 cargo build --release -p plugin-launcher` |
 
 Every workspace exe lands in `target\release`. Close a running `plugin-launcher.exe` before rebuilding. The embedded exe list is
 `payload.txt`.
