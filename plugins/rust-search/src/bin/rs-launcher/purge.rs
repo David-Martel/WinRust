@@ -51,12 +51,16 @@ pub(crate) fn post(h: isize, seq: u64, p: Purge) {
 
 /// (files, bytes) under `p`; links are counted, never followed.
 pub(crate) fn measure(p: &std::path::Path) -> (u64, u64) {
+    fs::symlink_metadata(p).map_or((0, 0), |m| measure_as(p, &m))
+}
+
+/// `m` of what is inside comes from the folder listing: no file is opened for it.
+fn measure_as(p: &std::path::Path, m: &fs::Metadata) -> (u64, u64) {
     use std::os::windows::fs::MetadataExt;
-    let Ok(m) = fs::symlink_metadata(p) else { return (0, 0) };
     if m.file_attributes() & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT) != FILE_ATTRIBUTE_DIRECTORY {
         return (1, m.len());
     }
-    fs::read_dir(p).map_or((0, 0), |rd| rd.flatten().map(|e| measure(&e.path())).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)))
+    fs::read_dir(p).map_or((0, 0), |rd| rd.flatten().map(|e| e.metadata().map_or((0, 0), |m| measure_as(&e.path(), &m))).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)))
 }
 
 /// Deletes `p` bottom-up, carrying on past failures. Read-only files are unlocked first; junctions and
