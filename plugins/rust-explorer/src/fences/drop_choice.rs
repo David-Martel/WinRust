@@ -114,8 +114,7 @@ pub(crate) fn choice_hit(w: i32, h: i32, pt: POINT) -> Option<DropAction> {
 pub(crate) fn folder_for_drop(sheet: &Sheet, w: i32, h: i32, pt: POINT, is_dir: impl Fn(&Path) -> bool) -> Option<(PathBuf, RECT)> {
     if pt.x < 0 || pt.y < 0 || pt.x >= w || pt.y >= h { return None; }
     if let Some(k) = item_at(pt, sheet, w, sheet.items.len()) {
-        let path = item_path(sheet, &sheet.items[k]);
-        if is_dir(&path) {
+        if let Some(path) = item_path(sheet, &sheet.items[k]).filter(|p| is_dir(p)) {
             return Some((path, anchor_for_item(k, w, sheet)));
         }
     }

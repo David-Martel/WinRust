@@ -9,6 +9,7 @@ use windows_sys::Win32::{
     Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MoveFileExW},
     UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL},
 };
+use winrust_common::location::Volume;
 use crate::w;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -45,12 +46,29 @@ pub fn config_path() -> Option<PathBuf> {
 
 pub fn infer_kind(target: &str) -> ItemKind {
     let p = Path::new(target);
-    if p.is_dir() { return ItemKind::Folder; }
+    infer_kind_on(target, winrust_common::location::of(p), || p.is_dir(), || p.is_file())
+}
+
+/// Read with every menu, on the window thread: a target on a share or slow drive is judged by its name alone.
+fn infer_kind_on(target: &str, volume: Volume, is_dir: impl FnOnce() -> bool, is_file: impl FnOnce() -> bool) -> ItemKind {
+    let p = Path::new(target);
+    let ask = !volume.slow();
+    if ask && is_dir() { return ItemKind::Folder; }
+    // a closing slash is how a network folder with a dot in its name says what it is
+    if !ask && target.ends_with(['\\', '/']) { return ItemKind::Folder; }
     let low = target.to_ascii_lowercase();
     if [".exe", ".bat", ".cmd", ".lnk", ".msc", ".com"].iter().any(|e| low.ends_with(e)) { return ItemKind::App; }
-    if p.is_file() { return ItemKind::File; }
+    if ask && is_file() { return ItemKind::File; }
     if !target.contains(['\\', '/']) { return ItemKind::App; }
     if p.extension().is_none() { ItemKind::Folder } else { ItemKind::File }
+}
+
+/// A target without the closing dot that "Add" puts on a file without an extension.
+pub(super) fn unmarked(target: &str) -> &str {
+    match target.strip_suffix('.') {
+        Some(t) if !t.ends_with(['.', '\\', '/']) && t.contains(['\\', '/']) => t,
+        _ => target,
+    }
 }
 
 pub(super) fn glyph_for(kind: ItemKind) -> &'static str {
@@ -151,11 +169,18 @@ fn sanitize_label(s: &str) -> String {
     s.chars().map(|c| if matches!(c, '=' | '/' | '\r' | '\n') { '_' } else { c }).collect()
 }
 
-pub fn append_bookmark_to_text(existing: &str, group: &[String], path: &Path) -> Option<String> {
-    let target = path.to_string_lossy();
+/// `folder`: the menu knew `path` to be one.
+pub fn append_bookmark_to_text(existing: &str, group: &[String], path: &Path, folder: bool) -> Option<String> {
+    let mut target = path.to_string_lossy().into_owned();
+    let bare = |t: &str| t.trim_end_matches(['\\', '/', '.']).to_ascii_lowercase();
     let cfg = parse_config(existing);
-    if cfg.items.iter().any(|it| it.group == group && it.target.eq_ignore_ascii_case(&target)) { return None; }
-    let raw_label = path.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|s| !s.is_empty()).unwrap_or_else(|| target.to_string());
+    if cfg.items.iter().any(|it| it.group == group && bare(&it.target) == bare(&target)) { return None; }
+    // a share or slow drive is not asked what a bookmark is, so the name says it: a closing slash for a folder that reads as
+    // a file, a closing dot (Windows drops it, and an older build still finds the file) for a file that reads as a folder
+    let reads_as_folder = infer_kind_on(&target, Volume::Program, || false, || false) == ItemKind::Folder;
+    if folder && !reads_as_folder { target.push('\\'); }
+    if !folder && reads_as_folder && !target.ends_with(['\\', '/']) { target.push('.'); }
+    let raw_label = path.file_name().map(|n| n.to_string_lossy().into_owned()).filter(|s| !s.is_empty()).unwrap_or_else(|| target.clone());
     let label = sanitize_label(&raw_label);
     let new_line = if group.is_empty() {
         format!("{label} = {target}")
@@ -217,11 +242,11 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     fs::write(path, text)
 }
 
-pub(super) fn append_bookmark(path: &Path, group: &[String]) -> std::io::Result<()> {
+pub(super) fn append_bookmark(path: &Path, group: &[String], folder: bool) -> std::io::Result<()> {
     let Some(cfg) = config_path() else { return Ok(()) };
     if let Some(dir) = cfg.parent() { fs::create_dir_all(dir)?; }
     let existing = fs::read_to_string(&cfg).unwrap_or_else(|_| default_template().to_string());
-    if let Some(updated) = append_bookmark_to_text(&existing, group, path) { write_atomic(&cfg, &updated)?; }
+    if let Some(updated) = append_bookmark_to_text(&existing, group, path, folder) { write_atomic(&cfg, &updated)?; }
     Ok(())
 }
 
@@ -283,8 +308,8 @@ C:\\Windows\\notepad.exe
     fn append_bookmark_supports_nested_middle_and_empty_groups_preserving_crlf() {
         let base = "Folders/WinRust = F:\\WinRust\nTools/Notepad = notepad.exe\n";
         let folders = vec!["Folders".to_string()];
-        assert!(append_bookmark_to_text(base, &folders, Path::new(r"f:\winrust")).is_none());
-        let grouped = append_bookmark_to_text(base, &folders, Path::new(r"C:\Temp\a=b")).unwrap();
+        assert!(append_bookmark_to_text(base, &folders, Path::new(r"f:\winrust"), true).is_none());
+        let grouped = append_bookmark_to_text(base, &folders, Path::new(r"C:\Temp\a=b"), true).unwrap();
         assert!(!grouped.contains("\r\n"));
         let lines: Vec<&str> = grouped.lines().collect();
         assert_eq!(lines[1], r"Folders/a_b = C:\Temp\a=b");
@@ -292,15 +317,25 @@ C:\\Windows\\notepad.exe
 
         // Adding into an empty group replaces its trailing-slash placeholder while preserving CRLF
         let crlf_base = "Work/MCU/SmartCar = E:\\Car\r\nWork/FPGA/\r\n";
-        let added_empty = append_bookmark_to_text(crlf_base, &["Work".into(), "FPGA".into()], Path::new(r"E:\Board")).unwrap();
+        let added_empty = append_bookmark_to_text(crlf_base, &["Work".into(), "FPGA".into()], Path::new(r"E:\Board"), true).unwrap();
         assert_eq!(added_empty, "Work/MCU/SmartCar = E:\\Car\r\nWork/FPGA/Board = E:\\Board\r\n");
 
         // Adding directly into an intermediate folder (Work) when it only holds nested subgroups (including spaces around `/`)
-        let added_mid = append_bookmark_to_text("Work / MCU / SmartCar = E:\\Car\r\nOther = C:\\Other\r\n", &["Work".into()], Path::new(r"E:\Overview")).unwrap();
+        let added_mid = append_bookmark_to_text("Work / MCU / SmartCar = E:\\Car\r\nOther = C:\\Other\r\n", &["Work".into()], Path::new(r"E:\Overview"), true).unwrap();
         assert_eq!(added_mid, "Work / MCU / SmartCar = E:\\Car\r\nWork/Overview = E:\\Overview\r\nOther = C:\\Other\r\n");
 
         // Adding into an empty group declared with `Group =` replaces that placeholder
-        let added_eq = append_bookmark_to_text("Work/EmptyEq =\r\n", &["Work".into(), "EmptyEq".into()], Path::new(r"E:\Notes")).unwrap();
+        let added_eq = append_bookmark_to_text("Work/EmptyEq =\r\n", &["Work".into(), "EmptyEq".into()], Path::new(r"E:\Notes"), true).unwrap();
         assert_eq!(added_eq, "Work/EmptyEq/Notes = E:\\Notes\r\n");
+    }
+
+    #[test]
+    fn a_target_on_a_share_or_cloud_drive_is_judged_by_its_name_alone() {
+        let kind = |target| infer_kind_on(target, Volume::Program, || panic!("asked the volume"), || panic!("asked the volume"));
+        assert_eq!(kind(r"G:\My Drive\"), ItemKind::Folder);
+        assert_eq!(kind(r"G:\My Drive\tool.exe"), ItemKind::App);
+        assert_eq!(kind(r"G:\My Drive\v1.2"), ItemKind::File);
+        assert_eq!(kind(r"G:\My Drive\v1.2\"), ItemKind::Folder);
+        assert_eq!(kind(r"G:\My Drive"), ItemKind::Folder);
     }
 }

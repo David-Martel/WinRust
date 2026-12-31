@@ -33,7 +33,7 @@ pub(crate) fn spawn_console(exe: &Path, args: &str, dir: &Path, show: i32) -> st
 }
 
 /// A folder on disk a console can start in: not the Recycle Bin, a phone or the inside of an archive.
-pub(crate) fn console_dir(dir: &Path) -> bool { dir.is_absolute() && dir.is_dir() && zipx::split_zip(dir).is_none() && !sh::is_portable(&dir.to_path_buf()) }
+pub(crate) fn console_dir(dir: &Path) -> bool { dir.is_absolute() && crate::reach::maybe_dir(dir) && zipx::split_zip(dir).is_none() && !sh::is_portable(&dir.to_path_buf()) }
 
 /// cmd's arguments to start in `dir`. Inside quotes only `%` still means something to cmd (file names cannot hold `"`):
 /// each one goes outside the quotes as `^%`, so a folder named `%x%` is not expanded; /V:OFF keeps `!` plain.
@@ -115,7 +115,10 @@ pub(crate) fn open_code(h: HWND, paths: &[PathBuf]) {
 }
 
 /// Where a shortcut points, when that still exists ("Open file location" on a .lnk).
-pub(crate) fn link_target(lnk: &Path) -> Option<PathBuf> { link_path(lnk).filter(|t| t.exists()) }
+pub(crate) fn link_target(lnk: &Path) -> Option<PathBuf> {
+    // a target on a share or slow drive is offered unasked: this runs as the menu opens
+    link_path(lnk).filter(|t| crate::reach::listed(winrust_common::location::of(t), || t.exists()))
+}
 
 /// The file or folder a shortcut names, there or not.
 pub(crate) fn link_path(lnk: &Path) -> Option<PathBuf> {

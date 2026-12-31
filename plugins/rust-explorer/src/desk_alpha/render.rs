@@ -1,5 +1,6 @@
 use super::*;
 use std::result::Result::Ok;
+use winrust_common::location::{self, Volume};
 use super::label::{draw_crisp_marquee, ensure_label, label_height, request_render, surface_extent};
 use super::edit_box::draw_edit_text;
 use super::rename::{blink_on, blink_start, blink_stop, box_for_text};
@@ -10,6 +11,20 @@ use crate::{ST, WALL, desk, put, shown_name, ui, desk_icons::{self, PX_PARGB, ar
 struct RenderGuard;
 impl Drop for RenderGuard { fn drop(&mut self) { RENDERING.set(false); } }
 
+/// Whether a row's icon is read while painting: the bin and the system rows come from memory, the files of a desktop on
+/// a share or slow drive are left to the icon workers.
+fn asks_here(volume: Volume, from_memory: impl FnOnce() -> bool) -> bool { !volume.slow() || from_memory() }
+
+#[cfg(test)]
+#[test]
+fn a_desktop_on_a_cloud_drive_reads_no_icon_while_painting() {
+    for volume in [Volume::Network, Volume::Program] {
+        assert!(!asks_here(volume, || false));
+        assert!(asks_here(volume, || true), "the bin");
+    }
+    assert!(asks_here(Volume::Local, || false));
+}
+
 unsafe fn refresh_layout(list: HWND, cw: i32, ch: i32) {
     // Snapshot without holding ST across icon_of: SHGetFileInfoW can pump COM messages on .lnk shortcuts (#722).
     let Some((dir, mut rows_snap)) = ST.with(|c| {
@@ -17,17 +32,24 @@ unsafe fn refresh_layout(list: HWND, cw: i32, ch: i32) {
         let snap: Vec<(String, String, bool, bool, i32)> = st.rows.iter().map(|r| (r.name.clone(), shown_name(&r.name, true), r.dir, r.hdr, r.icon)).collect();
         Some((st.dir.clone(), snap))
     }) else { RERENDER.set(true); return; };
-    let mut resolved = false;
-    for (raw_name, _, is_dir, hdr, icon) in &mut rows_snap {
+    let volume = location::of(&dir);
+    let mut here = Vec::new(); // the rows whose icon was read now, to be kept
+    for (i, (raw_name, _, is_dir, hdr, icon)) in rows_snap.iter_mut().enumerate() {
         if *icon < 0 && !*hdr {
-            *icon = crate::icon_of(&dir.join(raw_name.as_str()), *is_dir);
-            resolved = true;
+            let path = dir.join(raw_name.as_str());
+            if asks_here(volume, || crate::is_bin(&path) || crate::namespace_icon(&path).is_some()) {
+                *icon = crate::icon_of(&path, *is_dir);
+                here.push(i);
+            } else {
+                // a general icon now; the icon workers put the real one into the row and draw again
+                *icon = crate::icon_soon(GetParent(list), &dir, i, raw_name, *is_dir);
+            }
         }
     }
-    if resolved {
+    if !here.is_empty() {
         let drifted = ST.with(|c| match c.try_borrow_mut() {
             Ok(mut st) if st.dir == dir => {
-                for (i, (raw_name, _, is_dir, _, icon)) in rows_snap.iter().enumerate() {
+                for (i, (raw_name, _, is_dir, _, icon)) in here.iter().map(|&i| (i, &rows_snap[i])) {
                     if *icon >= 0 {
                         if let Some(r) = st.rows.get_mut(i).filter(|r| r.name == *raw_name && r.dir == *is_dir && r.icon < 0) {
                             r.icon = *icon;

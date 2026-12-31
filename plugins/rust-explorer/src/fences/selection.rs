@@ -89,17 +89,18 @@ pub(crate) fn select_all_items(i: usize) {
 
 /// Opens each selected item, in display order. Used by Enter and by the Open entry of the multi-selection menu.
 pub(crate) fn open_items(h: HWND, i: usize, indices: &[usize]) {
-    let targets: Vec<(PathBuf, bool)> = FENCES.lock().ok().and_then(|f| {
-        let f = f.get(i)?;
-        let s = f.sheets.get(f.active)?;
-        Some(indices.iter().filter_map(|&k| {
-            let name = s.items.get(k)?;
-            let path = item_path(s, name);
-            let is_dir = path.is_dir();
-            Some((path, is_dir))
-        }).collect())
-    }).unwrap_or_default();
+    let Some(targets) = open_targets(i, indices) else { return say_unknown(h) };
     for (path, is_dir) in targets { unsafe { activate(h, path, is_dir); } }
+}
+
+/// What opening these items acts on, each with "it is a folder". None: one of them is not known, so none is opened.
+pub(super) fn open_targets(i: usize, indices: &[usize]) -> Option<Vec<(PathBuf, bool)>> {
+    let Ok(f) = FENCES.lock() else { return Some(vec![]) };
+    let Some(s) = f.get(i).and_then(|f| f.sheets.get(f.active)) else { return Some(vec![]) };
+    indices.iter().filter_map(|&k| s.items.get(k)).map(|name| locate(s, name).map(|(path, dir)| {
+        let dir = dir.unwrap_or_else(|| path.is_dir());
+        (path, dir)
+    })).collect()
 }
 
 /// Pure: removes each selected index once from an items list, in descending order so earlier indices stay valid.

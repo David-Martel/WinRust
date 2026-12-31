@@ -6,6 +6,7 @@ use super::poll::View;
 use super::load::{load_read, show_folder, show_loading};
 use super::rows::{rows_from_portable, rows_sorted_res};
 use crate::*;
+use winrust_common::location::{self, Volume};
 use std::cell::Cell;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 
@@ -106,10 +107,13 @@ pub(crate) fn go_then(h: HWND, dir: PathBuf, then: impl FnOnce() + 'static) {
     let dir = folder_path::normalize(dir);
     if is_network(&dir) { return front(h, dir, Box::new(then)); } // Windows looks for computers for seconds: the page says so meanwhile
     let here = |then: Box<dyn FnOnce()>| { load(h, dir.clone()); if cur_dir() == dir { then(); } };
-    if dir == cur_dir() && sh::is_portable(&dir) { return reload_then(h, then); }
+    if dir == cur_dir() && reopens_behind(sh::is_portable(&dir), location::of(&dir)) { return reload_then(h, then); }
     if ui_only(&dir) || dir == cur_dir() { return here(Box::new(then)); }
     if open(h, To::Here { trail: NAV.load(Relaxed) }, dir.clone(), Box::new(then)).is_err() { here(Box::new(|| ())); } // no thread to be had
 }
+
+/// The folder on screen, opened again: one that is slow to answer is read as a reload reads it, away from the window.
+fn reopens_behind(portable: bool, volume: Volume) -> bool { portable || volume.slow() }
 
 /// Shows tab `i`, then runs `then`. The tab on screen stays until the other one's folder is read, and if it cannot be read. A folder
 /// that is gone gives its nearest parent.
@@ -292,6 +296,13 @@ fn opened(h: HWND, o: Opened) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folder_on_screen_is_not_read_again_on_the_window_thread_when_it_is_slow() {
+        assert!(reopens_behind(false, Volume::Network) && reopens_behind(false, Volume::Program));
+        assert!(reopens_behind(true, Volume::Local), "a phone");
+        assert!(!reopens_behind(false, Volume::Local));
+    }
 
     #[test]
     fn an_answer_reaches_the_waiting_window_or_is_posted_late_never_both_or_none() {
