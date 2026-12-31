@@ -126,6 +126,13 @@ mod tests {
     use winrust_common::mft::*;
 
     #[test]
+    fn tab_does_not_step_onto_a_cloud_drive() {
+        use winrust_common::location::Volume;
+        assert!(ui::in_cycle(3, Volume::Local));
+        assert!(!ui::in_cycle(3, Volume::Program) && !ui::in_cycle(3, Volume::Network) && !ui::in_cycle(2, Volume::Local));
+    }
+
+    #[test]
     fn back_restores_overflow_page_and_invalidates_old_targets() {
         let mut a = App { cur: ROOT, ..Default::default() };
         a.cells.push((RECT { left: 10, top: 10, right: 40, bottom: 40 }, OTHER));

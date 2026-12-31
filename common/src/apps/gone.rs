@@ -1,16 +1,22 @@
 //! Is the program of an app entry uninstalled? Some uninstallers leave the Start Menu shortcut behind (#2092).
+use crate::location::{self, Volume};
 
-/// `file` (a full path) is certainly not there any more: its drive is a fixed one that is present, and says so. A file on an
-/// unplugged, removable or network drive, or one that cannot be asked about, is not gone. Asks the disk: not on a window thread.
+/// `file` (a full path) is certainly not there any more: its drive is a fixed disk of this PC that is present, and says so. A
+/// file on an unplugged, removable, network or cloud drive, or one that cannot be asked about, is not gone. Asks the disk:
+/// not on a window thread.
 pub fn is_gone(file: &str) -> bool {
-    const DRIVE_FIXED: u32 = 3;
     let fixed = |root: &str| {
+        let volume = location::of(std::path::Path::new(root));
         let root: Vec<u16> = root.encode_utf16().chain([0]).collect();
-        unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) == DRIVE_FIXED }
+        proves_absence(unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) }, volume)
     };
     let link = |dir: &str| std::fs::symlink_metadata(dir).is_ok_and(|m| m.file_type().is_symlink());
     gone_by(file, fixed, |p| std::path::Path::new(p).try_exists().ok(), link)
 }
+
+/// Whether not finding a file on such a drive (`drive_type` 3: a fixed one) means that it is not there. A cloud drive that
+/// is still starting looks like a fixed disk without the file.
+fn proves_absence(drive_type: u32, volume: Volume) -> bool { drive_type == 3 && volume == Volume::Local }
 
 /// The rule of [`is_gone`]. `fixed`: the drive ("C:\") is a fixed one, `exists`: None = no answer, `link`: the folder is a
 /// junction or a symbolic link.
@@ -35,7 +41,14 @@ fn gone_by(file: &str, fixed: impl Fn(&str) -> bool, exists: impl Fn(&str) -> Op
 
 #[cfg(test)]
 mod tests {
-    use super::gone_by;
+    use super::{Volume, gone_by, proves_absence};
+
+    #[test]
+    fn a_slow_or_missing_drive_never_proves_that_a_file_is_gone() {
+        assert!(proves_absence(3, Volume::Local), "positive control");
+        for volume in [Volume::Program, Volume::Network, Volume::None] { assert!(!proves_absence(3, volume), "{volume:?}"); }
+        assert!(!proves_absence(2, Volume::Local), "a memory stick");
+    }
 
     #[test]
     fn only_a_missing_file_on_a_present_fixed_drive_is_gone() {

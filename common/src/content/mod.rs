@@ -21,8 +21,6 @@ pub const LIST: char = '\u{2}';
 const LIMIT: usize = 100;
 // shortcut: bigger files are skipped (logs, dumps); stream them if that ever matters.
 const MAX_SIZE: u64 = 16 << 20;
-// OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS: reading a cloud placeholder would download it
-const IN_CLOUD: u32 = 0x1000 | 0x40000 | 0x400000;
 const EXTS: &str = "txt,md,log,csv,tsv,json,xml,yaml,yml,toml,ini,cfg,conf,env,html,htm,css,scss,js,mjs,ts,jsx,tsx,vue,svelte,rs,c,h,cpp,hpp,cc,cs,java,kt,py,go,rb,php,swift,lua,sql,sh,ps1,psm1,bat,cmd,reg,rhai,tex,srt,gradle,properties,pdf,rtf,doc,docx,docm,xls,xlsx,xlsm,ppt,pptx,pptm,odt,ods,odp";
 
 #[derive(Debug, PartialEq)]
@@ -115,7 +113,7 @@ fn newest_first<'a>(paths: &[&'a str], drive: Option<char>, alive: &(impl Fn() -
             let ext = path.rsplit('.').next().unwrap_or("");
             let office = ["pdf", "docx", "docm", "xlsx", "xlsm", "pptx", "pptm", "odt", "ods", "odp"].iter().any(|e| ext.eq_ignore_ascii_case(e));
             let max_size = MAX_SIZE * if office { 4 } else { 1 };
-            let Some(probed) = stamp::probe(path, max_size, IN_CLOUD) else { continue };
+            let Some(probed) = stamp::probe(path, max_size) else { continue };
             local.push(File { path, last_write: probed.last_write, stamp: probed.stamp });
         }
         if !local.is_empty() {

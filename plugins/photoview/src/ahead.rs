@@ -8,11 +8,10 @@ use std::{
     sync::atomic::{AtomicBool, Ordering::Relaxed},
     thread::{JoinHandle, spawn},
 };
+use winrust_common::location::{may_read, recalls};
 
 /// 256 MB, kept next to the picture on screen: room for the 61 MP of a camera. Larger ones are decoded when they are asked for.
 const MOST_PIXELS: u64 = 64_000_000;
-/// OFFLINE | RECALL_ON_OPEN | RECALL_ON_DATA_ACCESS: only the user's own step may download a picture from the cloud.
-const IN_CLOUD: u32 = 0x1000 | 0x40000 | 0x400000;
 
 type Picture = (decode::Img, bool);
 /// A replacement can have exactly the same size and write time as the old picture.
@@ -40,7 +39,7 @@ pub(crate) fn stamp(path: &Path) -> Option<Stamp> {
     };
     let file = std::fs::File::options().access_mode(0).custom_flags(FILE_FLAG_OPEN_NO_RECALL).open(path).ok()?;
     let m = file.metadata().ok()?;
-    if !m.is_file() || m.file_attributes() & IN_CLOUD != 0 { return None; }
+    if !m.is_file() || recalls(m.file_attributes()) { return None; }
     let mut id = FILE_ID_INFO::default();
     let mut basic = FILE_BASIC_INFO::default();
     let h = file.as_raw_handle() as _;
@@ -79,7 +78,8 @@ pub(crate) fn start() {
 /// None also for a file that cannot be read: the user's own step tries again and says why.
 fn decoded(path: &Path, most: u64) -> Option<(Stamp, Picture)> {
     let _com = decode::com_guard();
-    std::fs::metadata(path).ok().filter(|m| m.file_attributes() & IN_CLOUD == 0)?;
+    // only the user's own step may download a picture from a cloud, also one that looks like a disk
+    std::fs::metadata(path).ok().filter(|m| may_read(path, m.file_attributes()))?;
     let seen = stamp(path)?;
     Some((seen, decode::decode_with_alpha(&path.to_string_lossy(), BG, most).ok()?))
 }

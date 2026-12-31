@@ -5,7 +5,7 @@ use windows_sys::Win32::{Graphics::Gdi::*, Storage::FileSystem::*};
 
 pub(crate) fn is_local(meta: &fs::Metadata) -> bool {
     let attrs = meta.file_attributes();
-    attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 && !crate::finding::is_cloud_placeholder(attrs)
+    attrs & FILE_ATTRIBUTE_REPARSE_POINT == 0 && !winrust_common::location::recalls(attrs)
 }
 
 pub(crate) fn open_local(path: &Path, max: u64) -> Option<fs::File> {
