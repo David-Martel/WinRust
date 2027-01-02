@@ -229,6 +229,7 @@ impl Data {
                 nets: Networks::new_with_refreshed_list().expect("сетевые интерфейсы"),
                 nets_read: false,
                 usage: HashMap::new(),
+                reader: Default::default(),
                 moved: HashMap::new(),
                 young: vec![],
                 perf: None,
