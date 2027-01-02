@@ -174,6 +174,11 @@ fn hash_windows(wins: &[HWND], mut iconic: impl FnMut(HWND) -> i32, h: &mut impl
     }
 }
 
+// Switching the preferred route can change the glyph without changing signal or connectivity.
+fn network_sig() -> (i32, bool, bool) {
+    (WIFI.get(), INET.get(), WIRED.get())
+}
+
 /// Hash of the window buttons, tray icons and system status.
 pub(super) unsafe fn view_sig() -> u64 {
     use std::hash::{Hash, Hasher};
@@ -186,7 +191,7 @@ pub(super) unsafe fn view_sig() -> u64 {
         }
     });
     let p = pal();
-    (uncombine(), GetForegroundWindow() as usize, BAT.get(), (CHARGING.load(Relaxed), SAVER.load(Relaxed), crate::lowbat::losing(), crate::bat_doubt::doubted()), VOL.get(), WIFI.get(), INET.get(), EXPLORER_UP.load(Relaxed), clock_texts()).hash(&mut h);
+    (uncombine(), GetForegroundWindow() as usize, BAT.get(), (CHARGING.load(Relaxed), SAVER.load(Relaxed), crate::lowbat::losing(), crate::bat_doubt::doubted()), VOL.get(), network_sig(), EXPLORER_UP.load(Relaxed), clock_texts()).hash(&mut h);
     (style().name(), p.bg, p.text, p.accent, i18n::style::bar_opacity(), opt(Opt::OpaqueMaximized), opt(Opt::FlatBar), opt(Opt::NoTrayLine), i18n::style::glass_cfg(), i18n::style::icon_size(), i18n::style::custom_colors()).hash(&mut h);
     PINS.with_borrow(|pins| pins.iter().for_each(|p| (p.icon as usize, p.file_manager).hash(&mut h)));
     tray::drawn_sig(&mut h);
@@ -214,6 +219,16 @@ pub(super) unsafe fn keys(vks: &[u16]) {
 mod tests {
     use super::*;
     use std::hash::{DefaultHasher, Hash, Hasher};
+
+    #[test]
+    fn route_change_alone_invalidates_the_bar() {
+        let old = WIRED.replace(false);
+        let wifi = network_sig();
+        WIRED.set(true);
+        let wired = network_sig();
+        WIRED.set(old);
+        assert_ne!(wifi, wired);
+    }
 
     #[test]
     fn streamed_windows_match_collected_signature() {
