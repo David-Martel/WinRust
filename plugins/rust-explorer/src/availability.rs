@@ -46,7 +46,6 @@ fn classified(attrs: u32, cloud_reparse: bool) -> u8 {
 
 /// The availability state from attributes alone (`std::os::windows::fs::MetadataExt::file_attributes`). A reparse
 /// point carrying no cloud-only or pinned bits is reported as none here: it may be an ordinary link or junction.
-#[cfg(test)]
 pub(crate) fn state(attrs: u32) -> u8 { classified(attrs, false) }
 
 /// Whether `tag` is a Cloud Files placeholder tag (`IO_REPARSE_TAG_CLOUD`, `_CLOUD_1..`, `_CLOUD_ROOT`/`_ON_DEMAND`).

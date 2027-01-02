@@ -15,6 +15,10 @@ The Rust review of `arrow_loads_from_imageres_and_sits_in_the_bottom_left` at bl
 `c27f0355457efc261ab9b6dae6a35351ac9b6ff5` accepted the cleanup order and retained the pixel checks.
 The stock image assertion assumes no custom shortcut icon override.
 
+A folder is listed by [`listing/entries.rs`](src/listing/entries.rs) (`FileFullDirectoryInfo` in 64 KB batches, else
+`read_dir`). Its [tests](src/listing/entries_tests.rs) compare it with the `read_dir` loop it replaced; time both with
+`WINRUST_BENCH_FOLDER=<folder>` and `-- --ignored --nocapture listing_both_ways`.
+
 | Path under `src/` | What |
 |---|---|
 | `actions/` | open, new, rename, paste (`pasted.rs`: select what came), properties and ZIP handling (`mod.rs`, submodules; `as_admin.rs` = a new item where only an administrator may write; `opening.rs` = what Enter and a double click open). A transfer with a share or slow drive on either end is judged on a worker (copier or Shell), and the write probe (it creates a file) is skipped there: the copy says what fails. Goto's "Copy to" / "Move to" take the same route. |

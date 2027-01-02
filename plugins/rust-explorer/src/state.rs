@@ -158,22 +158,25 @@ pub(crate) static NAV: AtomicBool = AtomicBool::new(false); // loading from the 
 pub(crate) const TAB_MAGIC: usize = 0x5258_5441; // WM_COPYDATA's dwData for it
 pub(crate) const TAB_MOVE_MAGIC: usize = 0x5258_544D; // WM_COPYDATA's dwData for the folder of a moved tab: "slot\0folder"
 
-fn row_fields(name: String, m: Option<&fs::Metadata>, avail: u8) -> Row {
-    let dir = m.is_some_and(|m| m.is_dir());
-    Row { avail, display_date: None, name, dir, size: if dir && !desk() { SIZE_UNKNOWN } else { m.map_or(0, |m| m.len()) }, time: m.map_or(0, |m| m.last_write_time()), icon: -1, thumb: -2, hdr: false, grp: -1 }
+pub(crate) fn row_fields(name: String, dir: bool, len: u64, time: u64, avail: u8) -> Row {
+    Row { avail, display_date: None, name, dir, size: if dir && !desk() { SIZE_UNKNOWN } else { len }, time, icon: -1, thumb: -2, hdr: false, grp: -1 }
+}
+
+fn row_of(name: String, m: Option<&fs::Metadata>, avail: u8) -> Row {
+    row_fields(name, m.is_some_and(|m| m.is_dir()), m.map_or(0, |m| m.len()), m.map_or(0, |m| m.last_write_time()), avail)
 }
 
 #[cfg(test)]
 pub(crate) fn row(name: String, m: Option<&fs::Metadata>) -> Row {
     let avail = availability::state(m.map_or(0, |m| m.file_attributes()));
-    row_fields(name, m, avail)
+    row_of(name, m, avail)
 }
 
 /// A row of a real path: like `row`, but a reparse-only placeholder confirms its cloud tag (and a symlink or
 /// junction stays empty instead of showing "Available on this device").
 pub(crate) fn row_at(name: String, path: &Path, m: Option<&fs::Metadata>) -> Row {
     let avail = availability::state_at(path, m.map_or(0, |m| m.file_attributes()));
-    row_fields(name, m, avail)
+    row_of(name, m, avail)
 }
 
 // ---------- grouping by date ("Group by date" in the folder's menu): Today, Yesterday, Earlier this week, ... ----------
